@@ -30,8 +30,9 @@ This is the literal architecture of **Uber Movement, DoorDash Drive, BlueDot, an
 ## 🚧 Repository status
 
 Phase 1 has started. Working today: live OpenSky aircraft (or a replayed sample)
-flowing through Redpanda into TimescaleDB, with H3 cells computed on insert, plus an
-HTTP ingestion gateway with idempotency keys. The plan for the rest is in
+flowing through Redpanda into TimescaleDB, with H3 cells computed on insert, an
+HTTP ingestion gateway with idempotency keys, and a live web map of the aircraft
+moving over the chosen region. The plan for the rest is in
 [design/build-roadmap.md](design/build-roadmap.md); early decisions are in
 [docs/adr](docs/adr).
 
@@ -46,6 +47,8 @@ make dev-writer         # terminal 1: Kafka -> TimescaleDB
 make dev-adapter        # terminal 2: live OpenSky (anonymous, about one poll every 3.6 min)
 # or: make dev-adapter-sim   replays a synthetic sample every 10 s, no network needed
 make latest             # latest position per asset
+make dev-query-api      # terminal 3: read API for the map on :8090
+make dev-web            # terminal 4: the live map on http://localhost:5173
 ```
 
 Send your own telemetry through the gateway (`make dev-gateway`, port 8080):
@@ -58,7 +61,7 @@ curl -X POST localhost:8080/v1/telemetry \
 ```
 
 `make test` runs unit tests; `make test-integration` runs the end-to-end tests
-against the dev stack. `make help` lists everything.
+against the dev stack; `make e2e-map` checks the running map in headless Chromium. `make help` lists everything.
 
 ### Layout
 
@@ -70,9 +73,11 @@ packages/db            Postgres pool and migration runner
 services/opensky-adapter   OpenSky -> telemetry.raw
 services/telemetry-writer  telemetry.raw -> TimescaleDB (+ DLQ)
 services/ingest-gateway    HTTP -> telemetry.raw
+services/query-api         latest positions for the map (GET /v1/assets/latest)
+web/                       live map: React, MapLibre GL, deck.gl
 db/migrations          SQL migrations (schema from section 8)
 infra/compose          dev stack
-edge/, web/            edge agents and the operator map (later plans)
+edge/                  edge agents (later plans)
 design/, docs/         roadmap and ADRs
 ```
 

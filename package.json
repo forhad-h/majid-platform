@@ -9,21 +9,27 @@
   },
   "workspaces": [
     "packages/*",
-    "services/*"
+    "services/*",
+    "web"
   ],
   "scripts": {
-    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p web/tsconfig.json --noEmit && tsc -p tests/e2e/tsconfig.json --noEmit",
     "test": "vitest run --project unit",
     "test:integration": "vitest run --project integration",
+    "test:e2e": "tsx tests/e2e/map-smoke.ts",
     "db:migrate": "tsx packages/db/src/cli/migrate.ts",
     "kafka:topics": "tsx packages/kafka/src/cli/create-topics.ts",
     "dev:gateway": "tsx services/ingest-gateway/src/main.ts",
     "dev:writer": "tsx services/telemetry-writer/src/main.ts",
-    "dev:adapter": "tsx services/opensky-adapter/src/main.ts"
+    "dev:adapter": "tsx services/opensky-adapter/src/main.ts",
+    "dev:query-api": "tsx services/query-api/src/main.ts",
+    "dev:web": "npm run dev -w web",
+    "build:web": "npm run build -w web"
   },
   "devDependencies": {
     "@types/node": "^22.20.8",
     "@types/pg": "^8.11.10",
+    "playwright": "^1.66.1",
     "tsx": "^4.23.0",
     "typescript": "~5.9.3",
     "vitest": "^5.1.2"
