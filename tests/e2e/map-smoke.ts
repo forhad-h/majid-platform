@@ -44,9 +44,10 @@ try {
   await page.waitForTimeout(1500);
   await page.screenshot({ path: `${out}/map.png` });
 
-  // Find an aircraft by its colour in a screenshot, then click it.
+  // Find aircraft by their colour in a screenshot. Some may be parked (speed 0), so
+  // try them in turn until one is seen moving.
   const png = (await page.screenshot()).toString("base64");
-  const hit = await page.evaluate(async (b64) => {
+  const hits = await page.evaluate(async (b64) => {
     const img = new Image();
     img.src = `data:image/png;base64,${b64}`;
     await img.decode();
@@ -56,26 +57,42 @@ try {
     const ctx = c.getContext("2d")!;
     ctx.drawImage(img, 0, 0);
     const d = ctx.getImageData(0, 0, c.width, c.height).data;
-    // Skip the status panel (top left) and the map controls (bottom right).
+    const found: { x: number; y: number }[] = [];
+    // Skip the status panel (top left), the details panel (top right) and the map
+    // controls (bottom right).
     for (let y = 170; y < c.height - 100; y++) {
-      for (let x = 0; x < c.width - 60; x++) {
+      for (let x = 0; x < c.width - (y < 300 ? 300 : 60); x++) {
         const i = (y * c.width + x) * 4;
-        if (d[i]! < 40 && d[i + 1]! > 90 && d[i + 1]! < 130 && d[i + 2]! > 230) return { x, y };
+        const blue = d[i]! < 40 && d[i + 1]! > 90 && d[i + 1]! < 130 && d[i + 2]! > 230;
+        if (blue && found.every((f) => Math.hypot(f.x - x, f.y - y) > 30)) found.push({ x, y });
       }
     }
-    return null;
+    return found;
   }, png);
-  if (!hit) fail("no aircraft drawn on the map");
-  await page.mouse.click(hit.x + 1, hit.y + 1);
+  if (hits.length === 0) fail("no aircraft drawn on the map");
+  console.log(`found ${hits.length} aircraft on screen`);
+
   const details = page.locator('[data-testid="asset-details"]');
-  await details.waitFor({ timeout: 5_000 });
   const position = () => details.locator("dt:text-is('Position') + dd").textContent();
-  const before = await position();
-  await page.waitForTimeout(3_000);
-  const after = await position();
-  console.log(`selected ${await details.locator("h2").textContent()}: ${before} -> ${after}`);
+  let moved = false;
+  for (const hit of hits.slice(0, 8)) {
+    await page.mouse.click(hit.x + 1, hit.y + 1);
+    if (!(await details.isVisible().catch(() => false))) {
+      await details.waitFor({ timeout: 2_000 }).catch(() => {});
+      if (!(await details.isVisible())) continue;
+    }
+    const name = await details.locator("h2").textContent();
+    const before = await position();
+    await page.waitForTimeout(3_000);
+    const after = await position();
+    console.log(`selected ${name}: ${before} -> ${after}`);
+    if (before !== after) {
+      moved = true;
+      break;
+    }
+  }
+  if (!moved) fail("no selected aircraft moved");
   await page.screenshot({ path: `${out}/selected.png` });
-  if (before === after) fail("the selected aircraft did not move");
   if (pageErrors.length > 0) fail(`page errors:\n${pageErrors.join("\n")}`);
   console.log("map smoke test passed");
 } finally {

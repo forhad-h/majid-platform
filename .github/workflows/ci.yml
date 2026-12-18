@@ -52,7 +52,8 @@ jobs:
       - name: Start the slice, query API and map
         run: |
           mkdir -p .tmp/e2e
-          nohup npm run dev:writer > .tmp/e2e/writer.log 2>&1 &
+          # Only new fixes, not the messages the integration tests left on the topic.
+          WRITER_FROM_BEGINNING=false nohup npm run dev:writer > .tmp/e2e/writer.log 2>&1 &
           OPENSKY_FIXTURE=services/opensky-adapter/fixtures/states-sample.json nohup npm run dev:adapter > .tmp/e2e/adapter.log 2>&1 &
           nohup npm run dev:query-api > .tmp/e2e/query-api.log 2>&1 &
           npm run build:web
