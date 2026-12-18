@@ -11,6 +11,8 @@ import { h3CellBigInt } from "@majid/geo";
 import { createIdempotentProducer, createKafka, ensureTopics, type Consumer, type Producer } from "@majid/kafka";
 import { buildGateway } from "../../services/ingest-gateway/src/app.ts";
 import { MemoryIdempotencyStore } from "../../services/ingest-gateway/src/idempotency.ts";
+import { buildQueryApi } from "../../services/query-api/src/app.ts";
+import { PgLatestPositionStore } from "../../services/query-api/src/store.ts";
 import { FixtureSource } from "../../services/opensky-adapter/src/client.ts";
 import { OpenSkyPoller } from "../../services/opensky-adapter/src/poller.ts";
 import { TelemetryWriter } from "../../services/telemetry-writer/src/consumer.ts";
@@ -208,5 +210,13 @@ describe("ingestion pipeline", () => {
     expect(aircraft).toBe(13);
     const latest = await count("SELECT count(*) AS n FROM asset_latest_position WHERE source = $1", [source]);
     expect(latest).toBe(13);
+
+    // What the map asks for: the fixture's aircraft over Switzerland, with heading.
+    const api = buildQueryApi({ store: new PgLatestPositionStore(pool) });
+    const res = await api.inject({ url: `/v1/assets/latest?bbox=5.9,45.8,10.5,47.8&source=${source}` });
+    expect(res.statusCode).toBe(200);
+    const body = res.json() as { count: number; assets: { asset_type: string; heading_deg: number | null }[] };
+    expect(body.count).toBe(13);
+    expect(body.assets.every((a) => a.asset_type === "aircraft" && a.heading_deg !== null)).toBe(true);
   });
 });

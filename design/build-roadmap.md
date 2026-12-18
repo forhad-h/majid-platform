@@ -16,8 +16,8 @@ Status key: ✅ done · 🔜 next · ⬜ planned
 |---|---|---|---|
 | 00 | Monorepo scaffold and dev stack | 1 | ✅ |
 | 01 | Live slice: OpenSky → Kafka → TimescaleDB, plus ingestion gateway | 1 | ✅ |
-| 02 | Live map of moving assets | 2 | 🔜 |
-| 03 | Current-position cache and WebSocket push | 2 | ⬜ |
+| 02 | Live map of moving assets | 2 | ✅ |
+| 03 | Current-position cache and WebSocket push | 2 | 🔜 |
 | 04 | Geospatial query API with sub-100 ms p99 | 2 | ⬜ |
 | 05 | Protobuf contracts on the schema registry | 1 | ⬜ |
 | 06 | MQTT bridge and simulated fleet | 1 | ⬜ |
@@ -63,7 +63,7 @@ terminals, then `make latest` shows aircraft moving.
 
 **Not yet:** mTLS (plan 10), schema registry (05), MQTT (06), 100K EPS (07).
 
-## 02 · Live map of moving assets 🔜
+## 02 · Live map of moving assets ✅
 
 **Builds:** `web/` with React 18, TypeScript, MapLibre GL and deck.gl. A small read
 API (`services/query-api`, Fastify) serving `GET /v1/assets/latest?bbox=` from the
@@ -75,7 +75,15 @@ with heading.
 **Done when:** the map shows live data from the slice with no manual steps beyond
 `make up` and the `dev-*` targets.
 
-## 03 · Current-position cache and WebSocket push
+**Delivered:** `make dev-query-api` and `make dev-web` on top of the slice. The API
+takes `bbox` (antimeridian-aware), `source`, `max_age` and `limit`. The map polls
+the padded viewport every 5 s, moves aircraft between polls by dead reckoning,
+labels callsigns from zoom 7.5, and shows details on click. A keyless basemap
+(OpenFreeMap) with an offline grid fallback. CI builds the map and runs a headless
+Chromium smoke test against the replayed fixture. Decisions in
+[ADR 0002](../docs/adr/0002-live-map.md).
+
+## 03 · Current-position cache and WebSocket push 🔜
 
 **Builds:** Redis in the dev stack. A position cache keyed by asset (Redis GEO set
 plus a hash of last fix), updated by a second consumer group on `telemetry.raw`.

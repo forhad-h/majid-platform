@@ -59,6 +59,18 @@ dev-adapter: ## Poll live OpenSky aircraft into Kafka (anonymous, credit-budgete
 dev-adapter-sim: ## Replay the synthetic OpenSky fixture every 10 s (no network needed)
 	OPENSKY_FIXTURE=$(FIXTURE) npm run dev:adapter
 
+.PHONY: dev-query-api
+dev-query-api: ## Run the read API for the map on :8090
+	npm run dev:query-api
+
+.PHONY: dev-web
+dev-web: ## Run the live map on :5173 (needs dev-query-api)
+	npm run dev:web
+
+.PHONY: build-web
+build-web: ## Build the map for production into web/dist
+	npm run build:web
+
 .PHONY: psql
 psql: ## Open psql in the database container
 	$(COMPOSE) exec timescaledb psql -U majid -d majid
@@ -78,6 +90,10 @@ test: ## Unit tests
 .PHONY: test-integration
 test-integration: ## Integration tests against the running dev stack (make up first)
 	npm run test:integration
+
+.PHONY: e2e-map
+e2e-map: ## Browser smoke test of the map (needs the slice, dev-query-api and dev-web running)
+	npm run test:e2e
 
 .PHONY: check
 check: typecheck test ## Type-check and unit tests
