@@ -1,0 +1,8 @@
+{
+  "name": "@majid/kafka",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": { ".": "./src/index.ts" },
+  "dependencies": { "@majid/contracts": "0.1.0", "kafkajs": "^2.2.4" }
+}

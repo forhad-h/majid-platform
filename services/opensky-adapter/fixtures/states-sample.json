@@ -1,0 +1,20 @@
+{
+  "_comment": "Synthetic /states/all response for offline demos and tests. Not real aircraft.",
+  "time": 1766073600,
+  "states": [
+    ["5ab001", "SIM001  ", "Germany", 1766073600, 1766073600, 6.3, 47.0231, 8996.5, false, 155.8, 80.1, 0.0, null, 9056.5, null, false, 0],
+    ["5ab002", "SIM002  ", "France", 1766073600, 1766073600, 9.7687, 47.0827, 2283.1, false, 131.3, 151.5, 0.0, null, 2343.1, null, false, 0],
+    ["5ab003", "SIM003  ", "Italy", 1766073600, 1766073600, 8.2214, 46.3498, 8173.9, false, 123.4, 71.4, 0.0, null, 8233.9, null, false, 0],
+    ["5ab004", "SIM004  ", "Austria", 1766073600, 1766073600, 7.0818, 46.8719, 2061.7, false, 196.6, 290.6, 0.0, null, 2121.7, null, false, 0],
+    ["5ab005", "SIM005  ", "Switzerland", 1766073600, 1766073600, 8.9926, 47.2893, 11093.5, false, 164.2, 55.8, 0.0, null, 11153.5, null, false, 0],
+    ["5ab006", "SIM006  ", "Germany", 1766073600, 1766073600, 6.571, 46.5386, 7735.4, false, 132.6, 304.3, 0.0, null, 7795.4, null, false, 0],
+    ["5ab007", "SIM007  ", "France", 1766073600, 1766073600, 9.1189, 47.2914, 5596.1, false, 189.7, 349.3, 0.0, null, 5656.1, null, false, 0],
+    ["5ab008", "SIM008  ", "Italy", 1766073600, 1766073600, 9.5176, 46.8833, 7484.8, false, 200.4, 309.4, 0.0, null, 7544.8, null, false, 0],
+    ["5ab009", "SIM009  ", "Austria", 1766073600, 1766073600, 6.3833, 47.1273, 2758.0, false, 149.6, 103.9, 0.0, null, 2818.0, null, false, 0],
+    ["5ab00a", "SIM010  ", "Switzerland", 1766073600, 1766073600, 6.604, 46.3725, 5465.9, false, 156.1, 228.2, 0.0, null, 5525.9, null, false, 0],
+    ["5ab00b", "SIM011  ", "Germany", 1766073600, 1766073600, 7.038, 46.5923, 8156.3, false, 154.7, 336.3, 0.0, null, 8216.3, null, false, 0],
+    ["5ab00c", "SIM012  ", "France", 1766073600, 1766073600, 6.8846, 46.9746, 5604.8, false, 214.8, 58.7, 0.0, null, 5664.8, null, false, 0],
+    ["5ab0f0", "SIMGND  ", "Switzerland", 1766073600, 1766073600, 8.5492, 47.4582, null, true, 0.0, 160.0, null, null, null, "1000", false, 0],
+    ["5ab0f1", "SIMNOPOS", "Switzerland", null, 1766073600, null, null, null, false, null, null, null, null, null, null, false, 0]
+  ]
+}

@@ -1,0 +1,31 @@
+{
+  "name": "majid-platform",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Ibn Majid: distributed real-time asset tracking and telemetry platform",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "workspaces": [
+    "packages/*",
+    "services/*"
+  ],
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run --project unit",
+    "test:integration": "vitest run --project integration",
+    "db:migrate": "tsx packages/db/src/cli/migrate.ts",
+    "kafka:topics": "tsx packages/kafka/src/cli/create-topics.ts",
+    "dev:gateway": "tsx services/ingest-gateway/src/main.ts",
+    "dev:writer": "tsx services/telemetry-writer/src/main.ts",
+    "dev:adapter": "tsx services/opensky-adapter/src/main.ts"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.8",
+    "@types/pg": "^8.11.10",
+    "tsx": "^4.23.0",
+    "typescript": "~5.9.3",
+    "vitest": "^5.1.2"
+  }
+}

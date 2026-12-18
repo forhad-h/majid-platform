@@ -1,0 +1,53 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: Typecheck and unit tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+
+  integration:
+    name: Integration (Redpanda + TimescaleDB)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      DATABASE_URL: postgres://majid:majid@localhost:5432/majid
+      KAFKA_BROKERS: localhost:19092
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - name: Start dev stack
+        run: docker compose -f infra/compose/docker-compose.yml up -d --wait redpanda timescaledb
+      - run: npm run db:migrate
+      - run: npm run kafka:topics
+      - run: npm run test:integration
+      - name: Stack logs
+        if: failure()
+        run: docker compose -f infra/compose/docker-compose.yml logs --tail=200
+      - name: Stop dev stack
+        if: always()
+        run: docker compose -f infra/compose/docker-compose.yml down -v

@@ -1,0 +1,66 @@
+# Ibn Majid dev stack: Redpanda (Kafka API) + TimescaleDB with PostGIS and H3.
+# Bring it up with `make up`; the services run on the host (`make dev-*`).
+name: majid
+
+services:
+  redpanda:
+    image: redpandadata/redpanda:v24.2.7
+    command:
+      - redpanda
+      - start
+      - --mode=dev-container
+      - --smp=1
+      - --memory=1G
+      - --overprovisioned
+      - --kafka-addr=internal://0.0.0.0:9092,external://0.0.0.0:19092
+      - --advertise-kafka-addr=internal://redpanda:9092,external://localhost:${MAJID_KAFKA_PORT:-19092}
+      - --schema-registry-addr=internal://0.0.0.0:8081,external://0.0.0.0:18081
+      - --set
+      - redpanda.auto_create_topics_enabled=false
+    ports:
+      - "${MAJID_KAFKA_PORT:-19092}:19092"
+      - "${MAJID_SCHEMA_REGISTRY_PORT:-18081}:18081"
+    volumes:
+      - redpanda-data:/var/lib/redpanda/data
+    healthcheck:
+      test: ["CMD-SHELL", "rpk cluster health | grep -E 'Healthy:.+true' || exit 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 10s
+
+  timescaledb:
+    # timescaledb-ha ships PostGIS and the h3 extension alongside TimescaleDB.
+    image: timescale/timescaledb-ha:pg16
+    environment:
+      POSTGRES_USER: majid
+      POSTGRES_PASSWORD: majid
+      POSTGRES_DB: majid
+    ports:
+      - "${MAJID_PG_PORT:-5432}:5432"
+    volumes:
+      - timescale-data:/home/postgres/pgdata/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U majid -d majid"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 10s
+
+  # Optional web UI for topics and messages: `make console` (http://localhost:8088).
+  console:
+    image: redpandadata/console:v2.7.2
+    profiles: ["tools"]
+    environment:
+      KAFKA_BROKERS: redpanda:9092
+      KAFKA_SCHEMAREGISTRY_ENABLED: "true"
+      KAFKA_SCHEMAREGISTRY_URLS: http://redpanda:8081
+    ports:
+      - "${MAJID_CONSOLE_PORT:-8088}:8080"
+    depends_on:
+      redpanda:
+        condition: service_healthy
+
+volumes:
+  redpanda-data:
+  timescale-data:
