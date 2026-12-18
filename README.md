@@ -5,7 +5,7 @@
 **100K+ events/sec. Edge-first. Sub-100ms geospatial queries.**
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[![Status: In Design](https://img.shields.io/badge/Status-In%20Design-blueviolet)](#-repository-status)
+[![Status: Phase 1](https://img.shields.io/badge/Status-Phase%201%20in%20progress-blueviolet)](#-repository-status)
 [![Stack: Kafka · Flink · TimescaleDB · CRDTs](https://img.shields.io/badge/Stack-Kafka%20%C2%B7%20Flink%20%C2%B7%20TimescaleDB%20%C2%B7%20CRDTs-0078D4)](#-technology-stack)
 [![Defense + Commercial](https://img.shields.io/badge/Domain-Defense%20%2B%20Commercial-success)](#-use-cases)
 
@@ -24,6 +24,57 @@ Ibn Majid is a **production-grade, geospatial-first telemetry platform** for tra
 This is the literal architecture of **Uber Movement, DoorDash Drive, BlueDot, and military Blue Force Tracking (BFT)** systems — built as an open, modern platform.
 
 **Dual-use**: Blue Force Tracking (defense) + commercial fleet management, last-mile delivery, maritime shipping, construction equipment, and humanitarian logistics.
+
+---
+
+## 🚧 Repository status
+
+Phase 1 has started. Working today: live OpenSky aircraft (or a replayed sample)
+flowing through Redpanda into TimescaleDB, with H3 cells computed on insert, plus an
+HTTP ingestion gateway with idempotency keys. The plan for the rest is in
+[design/build-roadmap.md](design/build-roadmap.md); early decisions are in
+[docs/adr](docs/adr).
+
+### Quick start
+
+Needs Docker and Node 22.
+
+```bash
+npm ci
+make up                 # Redpanda + TimescaleDB, migrations, topics
+make dev-writer         # terminal 1: Kafka -> TimescaleDB
+make dev-adapter        # terminal 2: live OpenSky (anonymous, about one poll every 3.6 min)
+# or: make dev-adapter-sim   replays a synthetic sample every 10 s, no network needed
+make latest             # latest position per asset
+```
+
+Send your own telemetry through the gateway (`make dev-gateway`, port 8080):
+
+```bash
+curl -X POST localhost:8080/v1/telemetry \
+  -H 'content-type: application/json' -H 'idempotency-key: van-7-0001' \
+  -d '{"source":"fleet-http","external_id":"van-7","asset_type":"vehicle",
+       "ts":"2026-12-18T16:10:00Z","lat":23.78,"lon":90.40,"speed_mps":12}'
+```
+
+`make test` runs unit tests; `make test-integration` runs the end-to-end tests
+against the dev stack. `make help` lists everything.
+
+### Layout
+
+```
+packages/contracts     telemetry event schema and topic names
+packages/geo           H3 helpers
+packages/kafka         Kafka client, idempotent producer, topic setup
+packages/db            Postgres pool and migration runner
+services/opensky-adapter   OpenSky -> telemetry.raw
+services/telemetry-writer  telemetry.raw -> TimescaleDB (+ DLQ)
+services/ingest-gateway    HTTP -> telemetry.raw
+db/migrations          SQL migrations (schema from section 8)
+infra/compose          dev stack
+edge/, web/            edge agents and the operator map (later plans)
+design/, docs/         roadmap and ADRs
+```
 
 ---
 

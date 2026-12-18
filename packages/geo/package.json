@@ -1,0 +1,8 @@
+{
+  "name": "@majid/geo",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": { ".": "./src/index.ts" },
+  "dependencies": { "h3-js": "^4.2.1" }
+}

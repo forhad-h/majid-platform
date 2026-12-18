@@ -1,0 +1,202 @@
+# Ibn Majid build roadmap
+
+This turns the five phases in the README (section 9) into small plans. Each plan
+ends in something you can run and show. The order puts a live, end-to-end slice
+first and saves the heavy items (multi-region, chaos) for the end, once there is a
+working system worth making resilient.
+
+Ibn Majid is built standalone. Where it shares a pattern with
+[al-Idrisi](https://github.com/forhad-h/idrisi-platform) (PostGIS, H3, Redis, WebSocket
+fan-out), it keeps the same shapes (H3 as BIGINT, the `geofences` table, migrations
+as plain SQL) so the two can be aligned or merged into shared packages later.
+
+Status key: ✅ done · 🔜 next · ⬜ planned
+
+| # | Plan | README phase | Status |
+|---|---|---|---|
+| 00 | Monorepo scaffold and dev stack | 1 | ✅ |
+| 01 | Live slice: OpenSky → Kafka → TimescaleDB, plus ingestion gateway | 1 | ✅ |
+| 02 | Live map of moving assets | 2 | 🔜 |
+| 03 | Current-position cache and WebSocket push | 2 | ⬜ |
+| 04 | Geospatial query API with sub-100 ms p99 | 2 | ⬜ |
+| 05 | Protobuf contracts on the schema registry | 1 | ⬜ |
+| 06 | MQTT bridge and simulated fleet | 1 | ⬜ |
+| 07 | Load test to 100K events/sec | 1 | ⬜ |
+| 08 | Retention, compression and analytics store | 2 | ⬜ |
+| 09 | Geofences and real-time alerts | 2 | ⬜ |
+| 10 | Gateway hardening: mTLS, device identity, shared idempotency | 1 | ⬜ |
+| 11 | Edge agent: store-and-forward with signed telemetry | 3 | ⬜ |
+| 12 | CRDT sync and merge replay | 3 | ⬜ |
+| 13 | Exactly-once: transactional outbox and DLQ replay | 4 | ⬜ |
+| 14 | Observability: traces, metrics, dashboards | 5 | ⬜ |
+| 15 | Kubernetes and infrastructure as code | 4 | ⬜ |
+| 16 | Multi-region active-active and failover | 4 | ⬜ |
+| 17 | Chaos scenarios | 4 | ⬜ |
+| 18 | Production polish: ADRs, guides, published reports | 5 | ⬜ |
+
+---
+
+## 00 · Monorepo scaffold and dev stack ✅
+
+**Builds:** npm workspaces (`packages/*`, `services/*`), TypeScript with `tsx`, Vitest,
+a Docker Compose stack (Redpanda for the Kafka API, TimescaleDB-HA with PostGIS and
+h3), a Makefile, a SQL migration runner, GitHub Actions CI.
+
+**Demo:** `make up` brings the stack up, migrates the database and creates topics.
+
+## 01 · Live slice ✅
+
+**Builds:**
+- `packages/contracts`: the telemetry event (v1, JSON) and topic names.
+- `services/opensky-adapter`: polls OpenSky anonymously within its daily credit
+  budget, maps aircraft to assets, produces to `telemetry.raw` keyed per asset.
+  Can replay a saved response (`make dev-adapter-sim`) when OpenSky is out of reach.
+- `services/telemetry-writer`: consumes `telemetry.raw`, upserts `assets`, inserts
+  `telemetry` with the H3 cell computed on insert, sends bad messages to
+  `telemetry.dlq`. Offsets commit after the database write; redelivery is a no-op
+  thanks to a unique `(asset_id, ts)`.
+- `services/ingest-gateway`: Fastify `POST /v1/telemetry` (single or batch),
+  schema validation, `Idempotency-Key` handling, idempotent Kafka producer.
+
+**Demo:** `make up`, then `make dev-writer` and `make dev-adapter` (or `-sim`) in two
+terminals, then `make latest` shows aircraft moving.
+
+**Not yet:** mTLS (plan 10), schema registry (05), MQTT (06), 100K EPS (07).
+
+## 02 · Live map of moving assets 🔜
+
+**Builds:** `web/` with React 18, TypeScript, MapLibre GL and deck.gl. A small read
+API (`services/query-api`, Fastify) serving `GET /v1/assets/latest?bbox=` from the
+`asset_latest_position` view. The map polls every few seconds and draws aircraft
+with heading.
+
+**Demo:** open the map and watch OpenSky aircraft move over the chosen region.
+
+**Done when:** the map shows live data from the slice with no manual steps beyond
+`make up` and the `dev-*` targets.
+
+## 03 · Current-position cache and WebSocket push
+
+**Builds:** Redis in the dev stack. A position cache keyed by asset (Redis GEO set
+plus a hash of last fix), updated by a second consumer group on `telemetry.raw`.
+A WebSocket gateway that pushes position deltas per viewport, using Redis pub/sub
+or Streams so it scales horizontally. The map switches from polling to push.
+
+**Demo:** two browser windows update within a second of a fix arriving.
+
+## 04 · Geospatial query API with sub-100 ms p99
+
+**Builds:** `within radius`, `within polygon` and `H3 k-ring` queries, served from
+Redis GEO for current positions and PostGIS/Timescale for history. A history
+endpoint per asset with time range. A benchmark script with a seeded dataset of
+100K assets.
+
+**Demo:** "find all units within 5 km of point X" with p99 under 100 ms, reported
+by the benchmark.
+
+## 05 · Protobuf contracts on the schema registry
+
+**Builds:** `telemetry.proto` (v2) in `packages/contracts`, registered in Redpanda's
+schema registry with backward compatibility. Producers write Protobuf; the writer
+reads v1 JSON and v2 Protobuf during migration.
+
+**Demo:** a breaking schema change is rejected by the registry in CI.
+
+## 06 · MQTT bridge and simulated fleet
+
+**Builds:** EMQX in the dev stack, a bridge from `fleet/+/telemetry` to Kafka, and a
+simulator that drives N vehicles along road-like paths over MQTT.
+
+**Demo:** 1,000 simulated vans appear on the map next to aircraft.
+
+## 07 · Load test to 100K events/sec
+
+**Builds:** k6 scenarios against the gateway and a direct Kafka producer benchmark,
+partition and batch tuning, writer parallelism (more partitions, COPY-based inserts
+if needed). A short report in `docs/load-tests/`.
+
+**Demo:** a reproducible run showing sustained 100K events/sec into TimescaleDB, with
+consumer lag and p99 latency.
+
+## 08 · Retention, compression and analytics store
+
+**Builds:** TimescaleDB compression and a 7-day retention policy on `telemetry`,
+continuous aggregates (per-asset per-minute), ClickHouse fed from Kafka for
+analytical queries, S3/MinIO archive for older data.
+
+**Demo:** a dashboard query over 30 days returns from ClickHouse in under a second.
+
+## 09 · Geofences and real-time alerts
+
+**Builds:** geofence CRUD, a stream processor (a TypeScript consumer first; Flink
+when load needs it) evaluating H3-indexed geofences on each fix, enter/exit and
+sudden-stop rules, the `alerts` topic and table, alerts on the map.
+
+**Demo:** draw a polygon; an alert fires when an aircraft enters it.
+
+## 10 · Gateway hardening
+
+**Builds:** mTLS at the gateway with per-device certificates, a device registry,
+Redis-backed idempotency so any replica answers a retry, request rate limits.
+
+**Demo:** a device without a valid certificate is refused; a retry to a different
+replica gets the original answer.
+
+## 11 · Edge agent: store-and-forward with signed telemetry
+
+**Builds:** an edge agent simulator (Node, later Rust) with a local durable buffer
+(72 hours), Ed25519 signing per device, batched upload on reconnect, signature
+verification in the gateway.
+
+**Demo:** cut the network for 10 minutes; on reconnect the backlog lands in order and
+every fix verifies.
+
+## 12 · CRDT sync and merge replay
+
+**Builds:** Automerge documents for edge-side asset state, Lamport timestamps,
+`edge_sync_log`, conflict resolution on reconnect, a replay tool that shows two
+divergent edges converge.
+
+**Demo:** the replay tool prints the same final state regardless of merge order.
+
+## 13 · Exactly-once: transactional outbox and DLQ replay
+
+**Builds:** an outbox table and relay for state changes that must reach Kafka
+exactly once, a DLQ inspector and replay command, poison-message handling in the
+writer.
+
+**Demo:** kill the relay mid-batch; no event is lost or duplicated.
+
+## 14 · Observability
+
+**Builds:** OpenTelemetry traces across gateway, Kafka and writer, Prometheus
+metrics (throughput, lag, latency, errors), Grafana dashboards, Loki for logs. Can
+reuse al-Idrisi's observability setup if it lands first.
+
+**Demo:** one trace from an HTTP request to the database row.
+
+## 15 · Kubernetes and infrastructure as code
+
+**Builds:** container images, Helm charts, Kustomize overlays, Terraform for a cloud
+environment, ArgoCD for GitOps, Vault for secrets.
+
+**Demo:** `helm install` brings up the platform on a local kind cluster.
+
+## 16 · Multi-region active-active and failover
+
+**Builds:** three regional stacks, MirrorMaker 2 (or Redpanda's equivalent) for
+cross-region topics, health-checked failover with RTO under 60 seconds.
+
+**Demo:** stop a region; clients fail over and keep reporting within 60 seconds.
+
+## 17 · Chaos scenarios
+
+**Builds:** Chaos Mesh experiments for broker partition, region failover and network
+partition, with pass/fail checks on data loss and recovery time.
+
+**Demo:** the chaos suite runs green and its report is published.
+
+## 18 · Production polish
+
+**Builds:** ADRs for the major choices, a production deployment guide, published load
+and chaos reports, a cleaned-up README.

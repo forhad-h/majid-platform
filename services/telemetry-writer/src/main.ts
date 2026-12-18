@@ -1,0 +1,32 @@
+import { pino } from "pino";
+import { createPool } from "@majid/db";
+import { createKafka } from "@majid/kafka";
+import { loadConfig } from "./config.ts";
+import { TelemetryWriter } from "./consumer.ts";
+import { TelemetryRepository } from "./repository.ts";
+
+const log = pino({ name: "telemetry-writer" });
+const config = loadConfig();
+const pool = createPool();
+const writer = new TelemetryWriter({
+  kafka: createKafka("telemetry-writer"),
+  repository: new TelemetryRepository(pool, config.h3Resolution),
+  groupId: config.groupId,
+  partitionsConsumedConcurrently: config.partitionsConsumedConcurrently,
+  fromBeginning: config.fromBeginning,
+});
+
+await writer.start();
+log.info({ ...config }, "consuming telemetry.raw");
+
+const timer = setInterval(() => log.info(writer.stats, "progress"), 15_000);
+
+async function shutdown(signal: string) {
+  log.info({ signal }, "shutting down");
+  clearInterval(timer);
+  await writer.stop().catch((e) => log.error(e));
+  await pool.end().catch((e) => log.error(e));
+  process.exit(0);
+}
+process.once("SIGINT", () => void shutdown("SIGINT"));
+process.once("SIGTERM", () => void shutdown("SIGTERM"));

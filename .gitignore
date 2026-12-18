@@ -50,3 +50,6 @@ secrets/
 *.pem
 *.key
 .puku/
+
+# Local scratch
+.tmp/
