@@ -1,4 +1,5 @@
-# Ibn Majid dev stack: Redpanda (Kafka API) + TimescaleDB with PostGIS and H3.
+# Ibn Majid dev stack: Redpanda (Kafka API), TimescaleDB with PostGIS and H3, and
+# Redis for the current-position cache and live-update fan-out.
 # Bring it up with `make up`; the services run on the host (`make dev-*`).
 name: majid
 
@@ -46,6 +47,19 @@ services:
       timeout: 5s
       retries: 30
       start_period: 10s
+
+  redis:
+    # 7.x for GEOSEARCH and ZMSCORE. Persistence is off: the cache rebuilds from
+    # live telemetry within seconds, and stale assets would only be pruned anyway.
+    image: redis:7.4-alpine
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    ports:
+      - "${MAJID_REDIS_PORT:-6379}:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
 
   # Optional web UI for topics and messages: `make console` (http://localhost:8088).
   console:

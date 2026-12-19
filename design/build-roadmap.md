@@ -17,8 +17,8 @@ Status key: ✅ done · 🔜 next · ⬜ planned
 | 00 | Monorepo scaffold and dev stack | 1 | ✅ |
 | 01 | Live slice: OpenSky → Kafka → TimescaleDB, plus ingestion gateway | 1 | ✅ |
 | 02 | Live map of moving assets | 2 | ✅ |
-| 03 | Current-position cache and WebSocket push | 2 | 🔜 |
-| 04 | Geospatial query API with sub-100 ms p99 | 2 | ⬜ |
+| 03 | Current-position cache and WebSocket push | 2 | ✅ |
+| 04 | Geospatial query API with sub-100 ms p99 | 2 | 🔜 |
 | 05 | Protobuf contracts on the schema registry | 1 | ⬜ |
 | 06 | MQTT bridge and simulated fleet | 1 | ⬜ |
 | 07 | Load test to 100K events/sec | 1 | ⬜ |
@@ -83,7 +83,7 @@ labels callsigns from zoom 7.5, and shows details on click. A keyless basemap
 Chromium smoke test against the replayed fixture. Decisions in
 [ADR 0002](../docs/adr/0002-live-map.md).
 
-## 03 · Current-position cache and WebSocket push 🔜
+## 03 · Current-position cache and WebSocket push ✅
 
 **Builds:** Redis in the dev stack. A position cache keyed by asset (Redis GEO set
 plus a hash of last fix), updated by a second consumer group on `telemetry.raw`.
@@ -92,7 +92,19 @@ or Streams so it scales horizontally. The map switches from polling to push.
 
 **Demo:** two browser windows update within a second of a fix arriving.
 
-## 04 · Geospatial query API with sub-100 ms p99
+**Delivered:** Redis 7 in the dev stack. `services/position-cache` (consumer group
+`position-cache`) keeps a GEO set, a hash of the last fix and a sorted set of fix
+times per asset, written by Lua so an older or redelivered fix never wins, prunes
+assets after an hour, and publishes each batch of changes on a Redis channel.
+`services/live-gateway` (`/v1/live`, port 8091) sends each client a snapshot of its
+box and then coalesced deltas every 200 ms, with `left` for assets that drive out of
+the box; gateways scale out side by side, each subscribed to the channel. The query
+API reads the cache by default (`POSITION_STORE=postgres` keeps the view). The map
+subscribes for its padded view, falls back to polling while the socket is down and
+reconnects with backoff. Measured on the dev stack: Kafka to two browser windows in
+about 0.2 s. Decisions in [ADR 0003](../docs/adr/0003-position-cache-and-push.md).
+
+## 04 · Geospatial query API with sub-100 ms p99 🔜
 
 **Builds:** `within radius`, `within polygon` and `H3 k-ring` queries, served from
 Redis GEO for current positions and PostGIS/Timescale for history. A history

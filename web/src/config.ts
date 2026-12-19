@@ -10,6 +10,12 @@ export const config = {
   apiBase: import.meta.env.VITE_QUERY_API_BASE || "/api",
   /** A MapLibre style URL. Without network access the map falls back to an offline grid. */
   mapStyleUrl: import.meta.env.VITE_MAP_STYLE_URL || "https://tiles.openfreemap.org/styles/positron",
+  /**
+   * The live gateway's WebSocket path or URL. "/live" goes through Vite's proxy.
+   * VITE_LIVE=false turns push off and the map polls the query API.
+   */
+  liveUrl: import.meta.env.VITE_LIVE === "false" ? null : import.meta.env.VITE_LIVE_URL || "/live",
+  /** Polling interval when push is off or the gateway can't be reached. */
   pollMs: num(import.meta.env.VITE_POLL_MS, 5000),
   /** Assets whose last fix is older than this are left off the map. */
   maxAgeSeconds: num(import.meta.env.VITE_MAX_AGE_SECONDS, 900),

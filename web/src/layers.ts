@@ -27,8 +27,8 @@ export function assetLayers(s: LayerState) {
     getIcon: (d) => ICONS[iconKind(d)],
     getPosition: position,
     getAngle: (d) => -(d.heading_deg ?? 0),
-    getSize: (d) => (d.asset_id === s.selectedId ? 34 : iconKind(d) === "dot" ? 12 : 24),
-    getColor: (d) => assetColor(d.asset_type, ageSeconds(d.ts, s.nowMs, s.skewMs), d.asset_id === s.selectedId),
+    getSize: (d) => (d.asset_key === s.selectedId ? 34 : iconKind(d) === "dot" ? 12 : 24),
+    getColor: (d) => assetColor(d.asset_type, ageSeconds(d.ts, s.nowMs, s.skewMs), d.asset_key === s.selectedId),
     updateTriggers: {
       getPosition: [s.nowMs, s.skewMs],
       getColor: [s.nowMs, s.selectedId],

@@ -40,3 +40,9 @@ export function viewBoxFromBounds(b: Bounds, pad = 0.15, step = 0.25): ViewBox |
 export function viewBoxKey(v: ViewBox | null): string {
   return v ? `${v.minLon},${v.minLat},${v.maxLon},${v.maxLat}` : "world";
 }
+
+/** True when the point is in the box, honouring a box across 180°. */
+export function viewBoxContains(v: ViewBox, lon: number, lat: number): boolean {
+  if (lat < v.minLat || lat > v.maxLat) return false;
+  return v.minLon <= v.maxLon ? lon >= v.minLon && lon <= v.maxLon : lon >= v.minLon || lon <= v.maxLon;
+}

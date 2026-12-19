@@ -31,8 +31,8 @@ This is the literal architecture of **Uber Movement, DoorDash Drive, BlueDot, an
 
 Phase 1 has started. Working today: live OpenSky aircraft (or a replayed sample)
 flowing through Redpanda into TimescaleDB, with H3 cells computed on insert, an
-HTTP ingestion gateway with idempotency keys, and a live web map of the aircraft
-moving over the chosen region. The plan for the rest is in
+HTTP ingestion gateway with idempotency keys, a Redis current-position cache, and a
+live web map that receives new fixes over WebSocket within a fraction of a second. The plan for the rest is in
 [design/build-roadmap.md](design/build-roadmap.md); early decisions are in
 [docs/adr](docs/adr).
 
@@ -42,13 +42,15 @@ Needs Docker and Node 22.
 
 ```bash
 npm ci
-make up                 # Redpanda + TimescaleDB, migrations, topics
+make up                 # Redpanda + TimescaleDB + Redis, migrations, topics
 make dev-writer         # terminal 1: Kafka -> TimescaleDB
-make dev-adapter        # terminal 2: live OpenSky (anonymous, about one poll every 3.6 min)
+make dev-position-cache # terminal 2: Kafka -> Redis position cache + update channel
+make dev-adapter        # terminal 3: live OpenSky (anonymous, about one poll every 3.6 min)
 # or: make dev-adapter-sim   replays a synthetic sample every 10 s, no network needed
 make latest             # latest position per asset
-make dev-query-api      # terminal 3: read API for the map on :8090
-make dev-web            # terminal 4: the live map on http://localhost:5173
+make dev-query-api      # terminal 4: read API for the map on :8090
+make dev-live-gateway   # terminal 5: WebSocket push for the map on :8091
+make dev-web            # terminal 6: the live map on http://localhost:5173
 ```
 
 Send your own telemetry through the gateway (`make dev-gateway`, port 8080):
@@ -67,13 +69,16 @@ against the dev stack; `make e2e-map` checks the running map in headless Chromiu
 
 ```
 packages/contracts     telemetry event schema and topic names
-packages/geo           H3 helpers
+packages/geo           H3 and bounding-box helpers
+packages/positions     Redis current-position cache and update channel
 packages/kafka         Kafka client, idempotent producer, topic setup
 packages/db            Postgres pool and migration runner
 services/opensky-adapter   OpenSky -> telemetry.raw
 services/telemetry-writer  telemetry.raw -> TimescaleDB (+ DLQ)
 services/ingest-gateway    HTTP -> telemetry.raw
+services/position-cache    telemetry.raw -> Redis GEO cache, publishes each change
 services/query-api         latest positions for the map (GET /v1/assets/latest)
+services/live-gateway      WebSocket push of position changes per viewport (/v1/live)
 web/                       live map: React, MapLibre GL, deck.gl
 db/migrations          SQL migrations (schema from section 8)
 infra/compose          dev stack

@@ -1,17 +1,17 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { keepPreviousData, useQuery } from "@tanstack/react-query";
+import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { MapboxOverlay, type MapboxOverlayProps } from "@deck.gl/mapbox";
 import type { PickingInfo } from "@deck.gl/core";
 import { Map, NavigationControl, useControl, type MapEvent, type ViewStateChangeEvent } from "react-map-gl/maplibre";
 import "maplibre-gl/dist/maplibre-gl.css";
-import { fetchLatest, type AssetPosition, type ViewBox } from "./api.ts";
+import type { AssetPosition, ViewBox } from "./api.ts";
 import { config } from "./config.ts";
 import { assetLabel, formatAge, formatAltitude, formatCoord, formatHeading, formatSpeed } from "./format.ts";
 import { LEGEND } from "./icons.ts";
 import { assetLayers } from "./layers.ts";
+import { LiveFeed, resolveLiveUrl, type FeedState } from "./live.ts";
 import { resolveMapStyle, type ResolvedStyle } from "./mapStyle.ts";
-import { ageSeconds, clockSkewMs, drawPosition } from "./motion.ts";
-import { viewBoxFromBounds, viewBoxKey } from "./viewport.ts";
+import { ageSeconds, drawPosition } from "./motion.ts";
+import { viewBoxFromBounds } from "./viewport.ts";
 
 function DeckOverlay(props: MapboxOverlayProps) {
   const overlay = useControl<MapboxOverlay>(() => new MapboxOverlay(props));
@@ -29,35 +29,66 @@ function useNow(ms: number): number {
   return now;
 }
 
+declare global {
+  interface Window {
+    /** Read-only handle for the browser smoke test and for debugging in the console. */
+    __majid?: { mode: () => string; has: (assetKey: string) => boolean; count: () => number };
+  }
+}
+
+/** One feed for the page: WebSocket push with a polling fallback (live.ts). */
+function useLiveFeed(viewBox: ViewBox | null | undefined, enabled: boolean): FeedState {
+  const [feed] = useState(
+    () =>
+      new LiveFeed({
+        liveUrl: config.liveUrl ? resolveLiveUrl(config.liveUrl, window.location.href) : null,
+        apiBase: config.apiBase,
+        pollMs: config.pollMs,
+        maxAgeSeconds: config.maxAgeSeconds,
+      }),
+  );
+  useEffect(() => {
+    if (!enabled) return;
+    feed.start();
+    window.__majid = { mode: () => feed.getState().mode, has: (k) => feed.has(k), count: () => feed.getState().assets.length };
+    return () => feed.stop();
+  }, [feed, enabled]);
+  useEffect(() => {
+    if (viewBox !== undefined) feed.setView(viewBox);
+  }, [feed, viewBox]);
+  return useSyncExternalStore(feed.subscribe, feed.getState);
+}
+
+function statusText(s: FeedState, updatedAgo: number | null): string {
+  const every = `${Math.round(config.pollMs / 1000)} s`;
+  const updated = updatedAgo === null ? "waiting for data" : `updated ${formatAge(updatedAgo)}`;
+  if (s.mode === "polling" && s.error) return `Can't reach the query API: ${s.error}`;
+  switch (s.mode) {
+    case "connecting":
+      return "Connecting to live updates…";
+    case "live":
+      return `Live · ${updated}`;
+    case "polling":
+      return s.pushEnabled
+        ? `Live updates unavailable, refreshing every ${every} · ${updated}`
+        : `Refreshing every ${every} · ${updated}`;
+  }
+}
+
 export function App() {
   const [style, setStyle] = useState<ResolvedStyle | null>(null);
   // undefined until the map has loaded and reported its bounds; null means the whole world.
   const [viewBox, setViewBox] = useState<ViewBox | null | undefined>(undefined);
   const [zoom, setZoom] = useState(config.initialView.zoom);
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [skewMs, setSkewMs] = useState(0);
-  const [updatedAt, setUpdatedAt] = useState<number | null>(null);
   const now = useNow(1000);
 
   useEffect(() => {
     void resolveMapStyle(config.mapStyleUrl).then(setStyle);
   }, []);
 
-  const query = useQuery({
-    queryKey: ["assets-latest", viewBoxKey(viewBox ?? null)],
-    queryFn: async ({ signal }) => {
-      const r = await fetchLatest(config.apiBase, { bbox: viewBox ?? null, maxAgeSeconds: config.maxAgeSeconds }, signal);
-      const received = Date.now();
-      setSkewMs(clockSkewMs(r.server_time, received));
-      setUpdatedAt(received);
-      return r;
-    },
-    enabled: style !== null && viewBox !== undefined,
-    refetchInterval: config.pollMs,
-    refetchIntervalInBackground: false,
-    placeholderData: keepPreviousData,
-    retry: 1,
-  });
+  const feed = useLiveFeed(viewBox, style !== null);
+  const { assets, skewMs, updatedAt } = feed;
 
   const onViewChanged = useCallback((e: ViewStateChangeEvent | MapEvent) => {
     const b = e.target.getBounds();
@@ -65,8 +96,7 @@ export function App() {
     setZoom(e.target.getZoom());
   }, []);
 
-  const assets = query.data?.assets ?? [];
-  const selected = selectedId ? (assets.find((a) => a.asset_id === selectedId) ?? null) : null;
+  const selected = selectedId ? (assets.find((a) => a.asset_key === selectedId) ?? null) : null;
 
   const layers = useMemo(
     () => assetLayers({ assets, nowMs: now, skewMs, zoom, selectedId }),
@@ -74,7 +104,7 @@ export function App() {
   );
 
   const onClick = useCallback((info: PickingInfo<AssetPosition>) => {
-    setSelectedId(info.object ? info.object.asset_id : null);
+    setSelectedId(info.object ? info.object.asset_key : null);
   }, []);
 
   const getTooltip = useCallback(
@@ -104,14 +134,14 @@ export function App() {
         <h1>Ibn Majid · Live map</h1>
         <p className="count" data-testid="asset-count">
           {assets.length} {assets.length === 1 ? "asset" : "assets"} in this area
-          {query.data?.truncated ? " (the most recent only)" : ""}
+          {feed.truncated ? " (the most recent only)" : ""}
         </p>
-        <p className={query.isError ? "status error" : "status"} data-testid="status">
-          {query.isError
-            ? `Can't reach the query API: ${(query.error as Error).message}`
-            : updatedAgo === null
-              ? "Waiting for data…"
-              : `Updated ${formatAge(updatedAgo)}, refreshing every ${Math.round(config.pollMs / 1000)} s`}
+        <p
+          className={feed.mode === "polling" && feed.error ? "status error" : feed.mode === "live" ? "status live" : "status"}
+          data-testid="status"
+          data-mode={feed.mode}
+        >
+          {statusText(feed, updatedAgo)}
         </p>
         {style.offline && <p className="status muted">Basemap unavailable, showing an offline grid.</p>}
         <ul className="legend">

@@ -22,13 +22,16 @@
     "dev:gateway": "tsx services/ingest-gateway/src/main.ts",
     "dev:writer": "tsx services/telemetry-writer/src/main.ts",
     "dev:adapter": "tsx services/opensky-adapter/src/main.ts",
+    "dev:position-cache": "tsx services/position-cache/src/main.ts",
     "dev:query-api": "tsx services/query-api/src/main.ts",
+    "dev:live-gateway": "tsx services/live-gateway/src/main.ts",
     "dev:web": "npm run dev -w web",
     "build:web": "npm run build -w web"
   },
   "devDependencies": {
     "@types/node": "^22.20.8",
     "@types/pg": "^8.11.10",
+    "@types/ws": "^8.18.2",
     "playwright": "^1.66.1",
     "tsx": "^4.23.0",
     "typescript": "~5.9.3",
