@@ -1,6 +1,7 @@
 import type { Pool } from "@majid/db";
-import { splitAntimeridian, type BBox } from "@majid/geo";
+import { haversineM, splitAntimeridian, type BBox } from "@majid/geo";
 import type { PositionCache, PositionFix } from "@majid/positions";
+import { circleBBox } from "./areas.ts";
 
 /**
  * One asset's most recent fix, as the map draws it. `asset_key` (`source:external_id`)
@@ -15,12 +16,33 @@ export interface LatestQuery {
   maxAgeSeconds: number;
   sources: string[] | null;
   limit: number;
+  /** Exact test for an area the box only covers (polygon, H3 cells). */
+  filter?: (p: AssetPosition) => boolean;
+}
+
+export interface NearQuery {
+  lon: number;
+  lat: number;
+  radiusM: number;
+  maxAgeSeconds: number;
+  sources: string[] | null;
+  limit: number;
+}
+
+export interface NearPosition {
+  position: AssetPosition;
+  distanceM: number;
 }
 
 export interface LatestPositionStore {
   latest(q: LatestQuery): Promise<AssetPosition[]>;
+  /** Assets whose latest fix is within the radius, nearest first. */
+  near(q: NearQuery): Promise<NearPosition[]>;
   ping(): Promise<void>;
 }
+
+/** Most rows the Postgres store reads before an exact area filter. */
+const PG_FILTER_SCAN_LIMIT = 50_000;
 
 interface Row {
   asset_key: string;
@@ -74,9 +96,26 @@ export class PgLatestPositionStore implements LatestPositionStore {
   constructor(private readonly pool: Pool) {}
 
   async latest(q: LatestQuery): Promise<AssetPosition[]> {
-    const { text, values } = buildLatestSql(q);
+    // With an exact filter, read the box and filter here (this store is the fallback
+    // to the Redis cache, so it favours simple over fast).
+    const { text, values } = buildLatestSql(q.filter ? { ...q, limit: PG_FILTER_SCAN_LIMIT } : q);
     const r = await this.pool.query<Row>(text, values);
-    return r.rows.map((row) => ({ ...row, ts: row.ts.toISOString() }));
+    const rows: AssetPosition[] = r.rows.map((row) => ({ ...row, ts: row.ts.toISOString() }));
+    return q.filter ? rows.filter(q.filter).slice(0, q.limit) : rows;
+  }
+
+  async near(q: NearQuery): Promise<NearPosition[]> {
+    const rows = await this.latest({
+      bbox: circleBBox(q.lon, q.lat, q.radiusM),
+      maxAgeSeconds: q.maxAgeSeconds,
+      sources: q.sources,
+      limit: PG_FILTER_SCAN_LIMIT,
+    });
+    return rows
+      .map((position) => ({ position, distanceM: haversineM(q.lon, q.lat, position.lon, position.lat) }))
+      .filter((h) => h.distanceM <= q.radiusM)
+      .sort((a, b) => a.distanceM - b.distanceM)
+      .slice(0, q.limit);
   }
 
   async ping(): Promise<void> {
@@ -90,6 +129,11 @@ export class RedisLatestPositionStore implements LatestPositionStore {
 
   latest(q: LatestQuery): Promise<AssetPosition[]> {
     return this.cache.search(q);
+  }
+
+  async near(q: NearQuery): Promise<NearPosition[]> {
+    const hits = await this.cache.nearby(q);
+    return hits.map((h) => ({ position: h.fix, distanceM: h.distanceM }));
   }
 
   ping(): Promise<void> {

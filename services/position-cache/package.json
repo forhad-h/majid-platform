@@ -5,6 +5,7 @@
   "type": "module",
   "dependencies": {
     "@majid/contracts": "0.1.0",
+    "@majid/db": "0.1.0",
     "@majid/geo": "0.1.0",
     "@majid/kafka": "0.1.0",
     "@majid/positions": "0.1.0",

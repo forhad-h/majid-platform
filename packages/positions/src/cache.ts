@@ -1,5 +1,5 @@
 import { Redis, type RedisOptions } from "ioredis";
-import { bboxContains, enclosingCircle, splitAntimeridian, type BBox } from "@majid/geo";
+import { bboxContains, enclosingCircle, haversineM, splitAntimeridian, type BBox } from "@majid/geo";
 import type { PositionFix } from "./fix.ts";
 import { chunk, encodeUpdate } from "./updates.ts";
 
@@ -68,6 +68,26 @@ export interface SearchQuery {
   maxAgeSeconds: number;
   sources: string[] | null;
   limit: number;
+  /**
+   * An exact test applied after the box, age and source filters, for shapes the box
+   * only covers (a polygon, a set of H3 cells). The box must hold every match.
+   */
+  filter?: (f: PositionFix) => boolean;
+}
+
+export interface NearbyQuery {
+  lon: number;
+  lat: number;
+  radiusM: number;
+  maxAgeSeconds: number;
+  sources: string[] | null;
+  limit: number;
+}
+
+/** A fix with its great-circle distance from the query point. */
+export interface NearbyFix {
+  fix: PositionFix;
+  distanceM: number;
 }
 
 /** Above this radius a box search reads the recent-fix index instead of GEOSEARCH. */
@@ -135,6 +155,57 @@ export class PositionCache {
   }
 
   /**
+   * Assets whose latest fix lies within `radiusM` of a point, nearest first, newer
+   * than maxAgeSeconds. GEOSEARCH returns the candidates in distance order, so the
+   * fixes are read only until the limit is met. Distances are measured again on the
+   * fix's true position (the GEO index clamps latitude near the poles). Large circles
+   * and circles reaching past 80° latitude read the recent-fix index instead.
+   */
+  async nearby(q: NearbyQuery, nowMs = Date.now()): Promise<NearbyFix[]> {
+    const minTs = nowMs - q.maxAgeSeconds * 1000;
+    const sources = q.sources ? new Set(q.sources) : null;
+    const reachesPole = Math.abs(q.lat) + q.radiusM / 111_000 > POLAR_LAT;
+    const keep = (f: PositionFix): NearbyFix | null => {
+      if (sources && !sources.has(f.source)) return null;
+      const distanceM = haversineM(q.lon, q.lat, f.lon, f.lat);
+      return distanceM <= q.radiusM ? { fix: f, distanceM } : null;
+    };
+
+    if (reachesPole || q.radiusM > WIDE_BOX_RADIUS_M) {
+      const members = await this.r.zrangebyscore(this.keys.ts, minTs, "+inf");
+      const out: NearbyFix[] = [];
+      for (const part of chunk(members, 1000)) {
+        for (const v of await this.r.hmget(this.keys.last, ...part)) {
+          const hit = v ? keep(JSON.parse(v) as PositionFix) : null;
+          if (hit) out.push(hit);
+        }
+      }
+      return out.sort((a, b) => a.distanceM - b.distanceM).slice(0, q.limit);
+    }
+
+    // Pad the radius a little: Redis measures on a slightly different sphere.
+    const found = (await this.r.call(
+      "GEOSEARCH", this.keys.geo, "FROMLONLAT", q.lon, q.lat, "BYRADIUS", Math.ceil(q.radiusM * 1.001 + 1), "m", "ASC",
+    )) as string[];
+    const out: NearbyFix[] = [];
+    // Small first read: a nearby query usually wants few assets.
+    let size = Math.min(Math.max(q.limit * 2, 64), 1000);
+    for (let i = 0; i < found.length && out.length < q.limit; ) {
+      const part = found.slice(i, i + size);
+      i += part.length;
+      size = 1000;
+      const scores = (await this.r.call("ZMSCORE", this.keys.ts, ...part)) as (string | null)[];
+      const fresh = part.filter((_, j) => scores[j] != null && Number(scores[j]) >= minTs);
+      if (fresh.length === 0) continue;
+      for (const v of await this.r.hmget(this.keys.last, ...fresh)) {
+        const hit = v ? keep(JSON.parse(v) as PositionFix) : null;
+        if (hit) out.push(hit);
+      }
+    }
+    return out.sort((a, b) => a.distanceM - b.distanceM).slice(0, q.limit);
+  }
+
+  /**
    * Latest fixes in the box (or everywhere), newer than maxAgeSeconds, newest first.
    * Candidates come from GEOSEARCH around each box (or the recent-fix index for wide
    * boxes) and are then filtered by the exact box, age and source.
@@ -175,6 +246,7 @@ export class PositionCache {
         const f = JSON.parse(v) as PositionFix;
         if (q.bbox && !bboxContains(q.bbox, f.lon, f.lat)) continue;
         if (sources && !sources.has(f.source)) continue;
+        if (q.filter && !q.filter(f)) continue;
         out.push(f);
         if (out.length >= q.limit) return out;
       }

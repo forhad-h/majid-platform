@@ -1,8 +1,10 @@
 import { pino } from "pino";
+import { createPool } from "@majid/db";
 import { createKafka } from "@majid/kafka";
 import { createRedis, PositionCache } from "@majid/positions";
 import { loadConfig } from "./config.ts";
 import { PositionCacheUpdater } from "./updater.ts";
+import { warmFromDatabase } from "./warm.ts";
 
 const log = pino({ name: "position-cache" });
 const config = loadConfig();
@@ -16,6 +18,21 @@ const updater = new PositionCacheUpdater({
   partitionsConsumedConcurrently: config.partitionsConsumedConcurrently,
   fromBeginning: config.fromBeginning,
 });
+
+// After a Redis restart the cache is empty; fill it from the database's latest
+// positions (newer-wins, so live fixes arriving meanwhile are never overwritten).
+if (config.warmFromDatabase && (await cache.size()) === 0) {
+  const pool = createPool(undefined, 2);
+  try {
+    const t0 = Date.now();
+    const warmed = await warmFromDatabase(pool, cache, config.retentionSeconds);
+    log.info({ warmed, ms: Date.now() - t0 }, "warmed the empty cache from TimescaleDB");
+  } catch (e) {
+    log.warn(e, "could not warm the cache from TimescaleDB; it fills from live telemetry");
+  } finally {
+    await pool.end();
+  }
+}
 
 await updater.start();
 log.info({ ...config }, "keeping the Redis position cache from telemetry.raw");

@@ -26,7 +26,8 @@
     "dev:query-api": "tsx services/query-api/src/main.ts",
     "dev:live-gateway": "tsx services/live-gateway/src/main.ts",
     "dev:web": "npm run dev -w web",
-    "build:web": "npm run build -w web"
+    "build:web": "npm run build -w web",
+    "bench:geo": "tsx tests/bench/geo-queries.ts"
   },
   "devDependencies": {
     "@types/node": "^22.20.8",

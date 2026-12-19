@@ -1,10 +1,17 @@
-import Fastify, { type FastifyInstance, type FastifyServerOptions } from "fastify";
+import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest, type FastifyServerOptions } from "fastify";
 import { z } from "zod";
-import { parseBBox } from "@majid/geo";
+import { cellToChildren } from "h3-js";
+import { DEFAULT_H3_RESOLUTION, parseBBox } from "@majid/geo";
+import { cellsAsBigInt, h3Area, h3Contains, MAX_K, parsePolygon, polygonContains } from "./areas.ts";
+import type { AreaHit, AreaQuery, HistoryArea, HistoryStore } from "./history.ts";
 import type { LatestPositionStore } from "./store.ts";
 
 export interface QueryApiOptions {
   store: LatestPositionStore;
+  /** TimescaleDB history; without it the history endpoints answer 503. */
+  history?: HistoryStore;
+  /** Resolution of `telemetry.h3_cell` (H3_RESOLUTION), for H3 history queries. */
+  storedH3Resolution?: number;
   /** Most assets one response may hold; the map asks for fewer when zoomed out. */
   maxLimit?: number;
   logger?: FastifyServerOptions["logger"];
@@ -14,6 +21,15 @@ export interface QueryApiOptions {
 }
 
 const SOURCE = /^[A-Za-z0-9._:-]{1,64}$/;
+/** Longest time window an area history query may cover. */
+export const MAX_HISTORY_WINDOW_MS = 7 * 86_400_000;
+/** Longest time window of one asset's track. */
+export const MAX_TRACK_WINDOW_MS = 31 * 86_400_000;
+/** Most stored-resolution cells an H3 history query may expand to. */
+export const MAX_HISTORY_CELLS = 50_000;
+const HOUR_MS = 3_600_000;
+
+const isoTime = z.iso.datetime({ offset: true }).transform((s) => new Date(s));
 
 export function buildQueryApi(opts: QueryApiOptions): FastifyInstance {
   const app = Fastify({ logger: opts.logger ?? false });
@@ -33,6 +49,112 @@ export function buildQueryApi(opts: QueryApiOptions): FastifyInstance {
         message: "source must be up to 20 comma-separated source names",
       }),
     limit: z.coerce.number().int().min(1).max(maxLimit).default(Math.min(2000, maxLimit)),
+  });
+
+  // Shared by the area queries: current positions, or history when from/to is given.
+  const AreaParams = {
+    max_age: LatestParams.shape.max_age,
+    source: LatestParams.shape.source,
+    limit: LatestParams.shape.limit,
+    from: isoTime.optional(),
+    to: isoTime.optional(),
+  };
+  const NearParams = z.object({
+    lon: z.coerce.number().min(-180).max(180),
+    lat: z.coerce.number().min(-90).max(90),
+    radius_m: z.coerce.number().positive().max(20_000_000).default(5000),
+    ...AreaParams,
+  });
+  const H3Params = z.object({
+    cell: z.string().min(1).max(24),
+    k: z.coerce.number().int().min(0).max(MAX_K).default(1),
+    ...AreaParams,
+  });
+  const WithinBody = z.object({
+    polygon: z.unknown(),
+    ...AreaParams,
+    // In a JSON body, numbers arrive as numbers and sources may be a list.
+    source: z
+      .union([z.array(z.string()), z.string()])
+      .optional()
+      .transform((v) => (Array.isArray(v) ? v.join(",") : v))
+      .pipe(LatestParams.shape.source),
+  });
+  const TrackParams = z.object({
+    from: isoTime.optional(),
+    to: isoTime.optional(),
+    limit: z.coerce.number().int().min(1).max(10_000).default(1000),
+    order: z.enum(["asc", "desc"]).default("asc"),
+  });
+  const storedRes = opts.storedH3Resolution ?? DEFAULT_H3_RESOLUTION;
+
+  const invalid = (reply: FastifyReply, detail: string) => reply.code(400).send({ error: "invalid_query", detail });
+  function parse<T>(schema: z.ZodType<T>, input: unknown, reply: FastifyReply): T | null {
+    const r = schema.safeParse(input);
+    if (r.success) return r.data;
+    void invalid(reply, r.error.issues.map((i) => `${i.path.join(".") || "query"}: ${i.message}`).join("; "));
+    return null;
+  }
+
+  /** The history window, or a string saying why it is not acceptable. */
+  function timeWindow(p: { from?: Date; to?: Date }, maxMs: number, defaultMs: number): { from: Date; to: Date } | string {
+    const to = p.to ?? now();
+    const from = p.from ?? new Date(to.getTime() - defaultMs);
+    if (from >= to) return "from must be before to";
+    if (to.getTime() - from.getTime() > maxMs) return `the time window may be at most ${maxMs / 86_400_000} days`;
+    return { from, to };
+  }
+
+  async function historyAnswer(req: FastifyRequest, reply: FastifyReply, q: Omit<AreaQuery, "from" | "to">, p: { from?: Date; to?: Date }) {
+    if (!opts.history) return reply.code(503).send({ error: "unavailable", detail: "history store is not configured" });
+    const w = timeWindow(p, MAX_HISTORY_WINDOW_MS, HOUR_MS);
+    if (typeof w === "string") return invalid(reply, w);
+    let hits: AreaHit[];
+    try {
+      hits = await opts.history.inArea({ ...q, ...w, limit: q.limit + 1 });
+    } catch (err) {
+      req.log.error({ err }, "history area query failed");
+      return reply.code(503).send({ error: "unavailable", detail: "history store unavailable, retry later" });
+    }
+    const truncated = hits.length > q.limit;
+    if (truncated) hits = hits.slice(0, q.limit);
+    return reply.header("cache-control", "no-store").send({
+      server_time: now().toISOString(),
+      mode: "history",
+      from: w.from.toISOString(),
+      to: w.to.toISOString(),
+      count: hits.length,
+      truncated,
+      assets: hits,
+    });
+  }
+
+  async function currentAnswer<T>(req: FastifyRequest, reply: FastifyReply, limit: number, run: (limit: number) => Promise<T[]>) {
+    let assets: T[];
+    try {
+      assets = await run(limit + 1);
+    } catch (err) {
+      req.log.error({ err }, "current positions query failed");
+      return reply.code(503).send({ error: "unavailable", detail: "position store unavailable, retry later" });
+    }
+    const truncated = assets.length > limit;
+    if (truncated) assets = assets.slice(0, limit);
+    return reply.header("cache-control", "no-store").send({
+      server_time: now().toISOString(),
+      mode: "current",
+      count: assets.length,
+      truncated,
+      assets,
+    });
+  }
+
+  // Handler time, so a benchmark can tell server time from network and client time.
+  app.addHook("onRequest", async (req) => {
+    (req as FastifyRequest & { startedAt?: bigint }).startedAt = process.hrtime.bigint();
+  });
+  app.addHook("onSend", async (req, reply) => {
+    const started = (req as FastifyRequest & { startedAt?: bigint }).startedAt;
+    if (started !== undefined) reply.header("server-timing", `app;dur=${(Number(process.hrtime.bigint() - started) / 1e6).toFixed(2)}`);
   });
 
   if (cors.size > 0) {
@@ -82,6 +204,105 @@ export function buildQueryApi(opts: QueryApiOptions): FastifyInstance {
       count: assets.length,
       truncated,
       assets,
+    });
+  });
+
+  app.get("/v1/assets/near", async (req, reply) => {
+    const p = parse(NearParams, req.query, reply);
+    if (!p) return reply;
+    if (p.from || p.to) {
+      const area: HistoryArea = { kind: "circle", lon: p.lon, lat: p.lat, radiusM: p.radius_m };
+      return historyAnswer(req, reply, { area, sources: p.source, limit: p.limit }, p);
+    }
+    return currentAnswer(req, reply, p.limit, async (limit) => {
+      const hits = await opts.store.near({
+        lon: p.lon,
+        lat: p.lat,
+        radiusM: p.radius_m,
+        maxAgeSeconds: p.max_age,
+        sources: p.source,
+        limit,
+      });
+      return hits.map((h) => ({ ...h.position, distance_m: Math.round(h.distanceM * 10) / 10 }));
+    });
+  });
+
+  app.post("/v1/assets/within", async (req, reply) => {
+    const p = parse(WithinBody, req.body ?? {}, reply);
+    if (!p) return reply;
+    const poly = parsePolygon(p.polygon);
+    if (!poly.ok) return invalid(reply, `polygon: ${poly.error}`);
+    const area = poly.area;
+    if (p.from || p.to) {
+      return historyAnswer(req, reply, { area: { kind: "polygon", polygon: area }, sources: p.source, limit: p.limit }, p);
+    }
+    return currentAnswer(req, reply, p.limit, (limit) =>
+      opts.store.latest({
+        bbox: area.bbox,
+        maxAgeSeconds: p.max_age,
+        sources: p.source,
+        limit,
+        filter: (f) => polygonContains(area, f.lon, f.lat),
+      }),
+    );
+  });
+
+  app.get("/v1/assets/h3", async (req, reply) => {
+    const p = parse(H3Params, req.query, reply);
+    if (!p) return reply;
+    const r = h3Area(p.cell, p.k);
+    if (!r.ok) return invalid(reply, r.error);
+    const area = r.area;
+    if (p.from || p.to) {
+      // telemetry.h3_cell holds one resolution; coarser cells expand to their children.
+      if (area.resolution > storedRes) {
+        return invalid(reply, `history is indexed at H3 resolution ${storedRes}; use a cell of that resolution or coarser`);
+      }
+      const expansion = 7 ** (storedRes - area.resolution);
+      if (area.cells.size * expansion > MAX_HISTORY_CELLS) {
+        return invalid(reply, `that area covers more than ${MAX_HISTORY_CELLS} cells at resolution ${storedRes}; use a smaller k or a finer cell`);
+      }
+      const stored = area.resolution === storedRes ? [...area.cells] : [...area.cells].flatMap((c) => cellToChildren(c, storedRes));
+      return historyAnswer(req, reply, { area: { kind: "cells", cells: cellsAsBigInt(stored) }, sources: p.source, limit: p.limit }, p);
+    }
+    return currentAnswer(req, reply, p.limit, (limit) =>
+      opts.store.latest({
+        bbox: area.bbox,
+        maxAgeSeconds: p.max_age,
+        sources: p.source,
+        limit,
+        filter: (f) => h3Contains(area, f.lon, f.lat),
+      }),
+    );
+  });
+
+  app.get<{ Params: { asset: string } }>("/v1/assets/:asset/history", async (req, reply) => {
+    const p = parse(TrackParams, req.query, reply);
+    if (!p) return reply;
+    if (!opts.history) return reply.code(503).send({ error: "unavailable", detail: "history store is not configured" });
+    const w = timeWindow(p, MAX_TRACK_WINDOW_MS, HOUR_MS);
+    if (typeof w === "string") return invalid(reply, w);
+    const asset = req.params.asset;
+    if (asset.length > 200) return invalid(reply, "asset must be source:external_id or an asset id");
+    let r;
+    try {
+      r = await opts.history.track({ asset, ...w, limit: p.limit + 1, order: p.order });
+    } catch (err) {
+      req.log.error({ err }, "track query failed");
+      return reply.code(503).send({ error: "unavailable", detail: "history store unavailable, retry later" });
+    }
+    if (!r) return reply.code(404).send({ error: "not_found", detail: "no such asset" });
+    const truncated = r.fixes.length > p.limit;
+    const fixes = truncated ? r.fixes.slice(0, p.limit) : r.fixes;
+    return reply.header("cache-control", "no-store").send({
+      server_time: now().toISOString(),
+      asset: r.asset,
+      from: w.from.toISOString(),
+      to: w.to.toISOString(),
+      order: p.order,
+      count: fixes.length,
+      truncated,
+      fixes,
     });
   });
 
