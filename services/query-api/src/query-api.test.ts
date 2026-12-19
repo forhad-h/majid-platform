@@ -1,9 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
 import { buildQueryApi } from "./app.ts";
-import { parseBBox, splitAntimeridian } from "./bbox.ts";
 import { buildLatestSql, type AssetPosition, type LatestPositionStore, type LatestQuery } from "./store.ts";
 
 const asset = (i: number): AssetPosition => ({
+  asset_key: `opensky:abc${i}`,
   asset_id: `00000000-0000-0000-0000-${String(i).padStart(12, "0")}`,
   source: "opensky",
   external_id: `abc${i}`,
@@ -29,27 +29,6 @@ function setup(rows: AssetPosition[] = [asset(1)], store?: Partial<LatestPositio
   });
   return { app, latest, ping };
 }
-
-describe("parseBBox", () => {
-  it("parses minLon,minLat,maxLon,maxLat", () => {
-    expect(parseBBox("5.9, 45.8,10.5,47.8")).toEqual({ ok: true, bbox: { minLon: 5.9, minLat: 45.8, maxLon: 10.5, maxLat: 47.8 } });
-  });
-
-  it.each(["1,2,3", "a,b,c,d", "1,2,3,4,5", "-181,0,0,1", "0,-91,1,1", "0,10,1,5", "1e2,0,1,1", ""])(
-    "rejects %j",
-    (raw) => expect(parseBBox(raw).ok).toBe(false),
-  );
-
-  it("accepts a box that crosses the antimeridian and splits it", () => {
-    const r = parseBBox("170,-10,-170,10");
-    expect(r.ok).toBe(true);
-    if (!r.ok) return;
-    expect(splitAntimeridian(r.bbox)).toEqual([
-      { minLon: 170, minLat: -10, maxLon: 180, maxLat: 10 },
-      { minLon: -180, minLat: -10, maxLon: -170, maxLat: 10 },
-    ]);
-  });
-});
 
 describe("buildLatestSql", () => {
   it("binds every value and uses one envelope for a normal box", () => {

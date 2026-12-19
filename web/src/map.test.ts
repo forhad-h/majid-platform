@@ -7,6 +7,7 @@ import { ageSeconds, clockSkewMs, drawPosition, MAX_EXTRAPOLATION_SECONDS } from
 import { viewBoxFromBounds, viewBoxKey, wrapLon } from "./viewport.ts";
 
 const plane: AssetPosition = {
+  asset_key: "opensky:5ab001",
   asset_id: "a1",
   source: "opensky",
   external_id: "5ab001",

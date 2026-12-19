@@ -1,0 +1,40 @@
+import { pino } from "pino";
+import { createKafka } from "@majid/kafka";
+import { createRedis, PositionCache } from "@majid/positions";
+import { loadConfig } from "./config.ts";
+import { PositionCacheUpdater } from "./updater.ts";
+
+const log = pino({ name: "position-cache" });
+const config = loadConfig();
+const redis = createRedis();
+const cache = new PositionCache(redis);
+const updater = new PositionCacheUpdater({
+  kafka: createKafka("position-cache"),
+  cache,
+  groupId: config.groupId,
+  h3Resolution: config.h3Resolution,
+  partitionsConsumedConcurrently: config.partitionsConsumedConcurrently,
+  fromBeginning: config.fromBeginning,
+});
+
+await updater.start();
+log.info({ ...config }, "keeping the Redis position cache from telemetry.raw");
+
+const pruneTimer = setInterval(() => {
+  updater.prune(config.retentionSeconds).catch((e) => log.error(e, "prune failed"));
+}, config.pruneEveryMs);
+const statsTimer = setInterval(async () => {
+  const assets = await cache.size().catch(() => null);
+  log.info({ ...updater.stats, assets }, "progress");
+}, 15_000);
+
+async function shutdown(signal: string) {
+  log.info({ signal }, "shutting down");
+  clearInterval(pruneTimer);
+  clearInterval(statsTimer);
+  await updater.stop().catch((e) => log.error(e));
+  redis.disconnect();
+  process.exit(0);
+}
+process.once("SIGINT", () => void shutdown("SIGINT"));
+process.once("SIGTERM", () => void shutdown("SIGTERM"));

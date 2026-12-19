@@ -29,12 +29,14 @@ jobs:
         run: npm run build:web
 
   integration:
-    name: Integration (Redpanda + TimescaleDB) and map smoke test
+    name: Integration (Redpanda + TimescaleDB + Redis) and map smoke test
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
       DATABASE_URL: postgres://majid:majid@localhost:5432/majid
       KAFKA_BROKERS: localhost:19092
+      REDIS_URL: redis://localhost:6379
+      KAFKAJS_NO_PARTITIONER_WARNING: "1"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -43,26 +45,31 @@ jobs:
           cache: npm
       - run: npm ci
       - name: Start dev stack
-        run: docker compose -f infra/compose/docker-compose.yml up -d --wait redpanda timescaledb
+        run: docker compose -f infra/compose/docker-compose.yml up -d --wait redpanda timescaledb redis
       - run: npm run db:migrate
       - run: npm run kafka:topics
       - run: npm run test:integration
       - name: Install Chromium for the map smoke test
         run: npx playwright install --with-deps chromium
-      - name: Start the slice, query API and map
+      - name: Start the slice, position cache, APIs and map
         run: |
           mkdir -p .tmp/e2e
           # Only new fixes, not the messages the integration tests left on the topic.
           WRITER_FROM_BEGINNING=false nohup npm run dev:writer > .tmp/e2e/writer.log 2>&1 &
-          OPENSKY_FIXTURE=services/opensky-adapter/fixtures/states-sample.json nohup npm run dev:adapter > .tmp/e2e/adapter.log 2>&1 &
+          nohup npm run dev:position-cache > .tmp/e2e/position-cache.log 2>&1 &
           nohup npm run dev:query-api > .tmp/e2e/query-api.log 2>&1 &
+          nohup npm run dev:live-gateway > .tmp/e2e/live-gateway.log 2>&1 &
           npm run build:web
           nohup npm run preview -w web -- --strictPort > .tmp/e2e/web.log 2>&1 &
+          # The cache consumer starts at the newest messages, so start the fixture
+          # replay once it is up.
+          sleep 5
+          OPENSKY_FIXTURE=services/opensky-adapter/fixtures/states-sample.json nohup npm run dev:adapter > .tmp/e2e/adapter.log 2>&1 &
           for i in $(seq 1 60); do
-            curl -fs localhost:8090/readyz > /dev/null && curl -fs localhost:5173/ > /dev/null && exit 0
+            curl -fs localhost:8090/readyz > /dev/null && curl -fs localhost:8091/readyz > /dev/null && curl -fs localhost:5173/ > /dev/null && exit 0
             sleep 1
           done
-          echo "query API or map did not start"; tail -n 50 .tmp/e2e/*.log; exit 1
+          echo "an API or the map did not start"; tail -n 50 .tmp/e2e/*.log; exit 1
       - name: Map smoke test (headless Chromium)
         run: npm run test:e2e
       - name: Map screenshots and service logs

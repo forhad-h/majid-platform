@@ -1,7 +1,13 @@
 /** Client for the query API's `GET /v1/assets/latest` (services/query-api). */
 
+/**
+ * One asset's latest fix. `asset_key` (`source:external_id`) identifies it on every
+ * path; `asset_id` is the database id and is null when the fix came from the live
+ * cache, which reads Kafka ahead of the database.
+ */
 export interface AssetPosition {
-  asset_id: string;
+  asset_key: string;
+  asset_id: string | null;
   source: string;
   external_id: string;
   asset_type: string;

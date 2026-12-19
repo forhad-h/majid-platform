@@ -20,3 +20,5 @@ export function h3CellBigInt(lat: number, lon: number, resolution = DEFAULT_H3_R
 export function h3BigIntToHex(cell: bigint): string {
   return cell.toString(16);
 }
+
+export * from "./bbox.ts";

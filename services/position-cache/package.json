@@ -1,0 +1,13 @@
+{
+  "name": "@majid/position-cache",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@majid/contracts": "0.1.0",
+    "@majid/geo": "0.1.0",
+    "@majid/kafka": "0.1.0",
+    "@majid/positions": "0.1.0",
+    "pino": "^10.0.0"
+  }
+}

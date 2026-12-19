@@ -1,6 +1,6 @@
 import Fastify, { type FastifyInstance, type FastifyServerOptions } from "fastify";
 import { z } from "zod";
-import { parseBBox } from "./bbox.ts";
+import { parseBBox } from "@majid/geo";
 import type { LatestPositionStore } from "./store.ts";
 
 export interface QueryApiOptions {
@@ -50,7 +50,7 @@ export function buildQueryApi(opts: QueryApiOptions): FastifyInstance {
       await opts.store.ping();
       return { status: "ready" };
     } catch {
-      return reply.code(503).send({ status: "database unavailable" });
+      return reply.code(503).send({ status: "position store unavailable" });
     }
   });
 

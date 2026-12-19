@@ -1,21 +1,13 @@
 import type { Pool } from "@majid/db";
-import { splitAntimeridian, type BBox } from "./bbox.ts";
+import { splitAntimeridian, type BBox } from "@majid/geo";
+import type { PositionCache, PositionFix } from "@majid/positions";
 
-/** One asset's most recent fix, as the map draws it. */
-export interface AssetPosition {
-  asset_id: string;
-  source: string;
-  external_id: string;
-  asset_type: string;
-  callsign: string | null;
-  ts: string;
-  lat: number;
-  lon: number;
-  speed_mps: number | null;
-  heading_deg: number | null;
-  altitude_m: number | null;
-  h3_cell: string | null;
-}
+/**
+ * One asset's most recent fix, as the map draws it. `asset_key` (`source:external_id`)
+ * identifies the asset on every path; `asset_id` is the database id, known only to
+ * the Postgres store (see ADR 0003).
+ */
+export type AssetPosition = PositionFix;
 
 export interface LatestQuery {
   bbox: BBox | null;
@@ -31,6 +23,7 @@ export interface LatestPositionStore {
 }
 
 interface Row {
+  asset_key: string;
   asset_id: string;
   source: string;
   external_id: string;
@@ -47,8 +40,8 @@ interface Row {
 
 /**
  * Builds the latest-position query against the `asset_latest_position` view.
- * The view already limits telemetry to the last hour; plan 03 replaces this read
- * path with a Redis GEO cache.
+ * The view already limits telemetry to the last hour. Since plan 03 the API reads
+ * the Redis cache by default; this store stays for POSITION_STORE=postgres.
  */
 export function buildLatestSql(q: LatestQuery): { text: string; values: unknown[] } {
   const values: unknown[] = [q.maxAgeSeconds];
@@ -67,7 +60,7 @@ export function buildLatestSql(q: LatestQuery): { text: string; values: unknown[
   }
   values.push(q.limit);
   const text = `
-SELECT asset_id, source, external_id, asset_type, callsign, ts,
+SELECT source || ':' || external_id AS asset_key, asset_id, source, external_id, asset_type, callsign, ts,
        ST_Y(geom) AS lat, ST_X(geom) AS lon,
        speed_mps, heading_deg, altitude_m, h3_cell::text AS h3_cell
 FROM asset_latest_position
@@ -88,5 +81,18 @@ export class PgLatestPositionStore implements LatestPositionStore {
 
   async ping(): Promise<void> {
     await this.pool.query("SELECT 1");
+  }
+}
+
+/** Reads the Redis current-position cache kept by services/position-cache. */
+export class RedisLatestPositionStore implements LatestPositionStore {
+  constructor(private readonly cache: PositionCache) {}
+
+  latest(q: LatestQuery): Promise<AssetPosition[]> {
+    return this.cache.search(q);
+  }
+
+  ping(): Promise<void> {
+    return this.cache.ping();
   }
 }

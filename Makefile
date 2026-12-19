@@ -19,8 +19,8 @@ install: ## Install Node dependencies
 	npm ci
 
 .PHONY: up
-up: ## Start Redpanda and TimescaleDB, then migrate and create topics
-	$(COMPOSE) up -d --wait redpanda timescaledb
+up: ## Start Redpanda, TimescaleDB and Redis, then migrate and create topics
+	$(COMPOSE) up -d --wait redpanda timescaledb redis
 	$(MAKE) migrate topics
 
 .PHONY: down
@@ -59,17 +59,29 @@ dev-adapter: ## Poll live OpenSky aircraft into Kafka (anonymous, credit-budgete
 dev-adapter-sim: ## Replay the synthetic OpenSky fixture every 10 s (no network needed)
 	OPENSKY_FIXTURE=$(FIXTURE) npm run dev:adapter
 
+.PHONY: dev-position-cache
+dev-position-cache: ## Keep the Redis current-position cache from telemetry.raw
+	npm run dev:position-cache
+
 .PHONY: dev-query-api
 dev-query-api: ## Run the read API for the map on :8090
 	npm run dev:query-api
 
+.PHONY: dev-live-gateway
+dev-live-gateway: ## Run the WebSocket gateway for live map updates on :8091
+	npm run dev:live-gateway
+
 .PHONY: dev-web
-dev-web: ## Run the live map on :5173 (needs dev-query-api)
+dev-web: ## Run the live map on :5173 (needs dev-live-gateway, dev-query-api for the fallback)
 	npm run dev:web
 
 .PHONY: build-web
 build-web: ## Build the map for production into web/dist
 	npm run build:web
+
+.PHONY: redis-cli
+redis-cli: ## Open redis-cli in the Redis container
+	$(COMPOSE) exec redis redis-cli
 
 .PHONY: psql
 psql: ## Open psql in the database container
@@ -92,7 +104,7 @@ test-integration: ## Integration tests against the running dev stack (make up fi
 	npm run test:integration
 
 .PHONY: e2e-map
-e2e-map: ## Browser smoke test of the map (needs the slice, dev-query-api and dev-web running)
+e2e-map: ## Browser smoke test of the map (needs the slice, position cache, both APIs and the map running)
 	npm run test:e2e
 
 .PHONY: check

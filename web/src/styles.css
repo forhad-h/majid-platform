@@ -49,6 +49,16 @@ body,
 .status.error {
   color: #b02a37;
 }
+.status.live::before {
+  content: "";
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin-right: 6px;
+  border-radius: 50%;
+  background: #2f9e44;
+  vertical-align: 1px;
+}
 .muted {
   color: #6c757d;
   font-size: 12px;
