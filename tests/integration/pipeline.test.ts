@@ -7,13 +7,14 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { fileURLToPath } from "node:url";
 import { encodeTelemetryMessage, Topics, type TelemetryEvent } from "@majid/contracts";
 import { createPool, migrate, type Pool } from "@majid/db";
-import { h3CellBigInt } from "@majid/geo";
+import { latLngToCellBigInt } from "bayt-al-hikma/h3";
 import { createIdempotentProducer, createKafka, ensureTopics, type Consumer, type Producer } from "@majid/kafka";
 import { buildGateway } from "../../services/ingest-gateway/src/app.ts";
 import { MemoryIdempotencyStore } from "../../services/ingest-gateway/src/idempotency.ts";
 import { buildQueryApi } from "../../services/query-api/src/app.ts";
 import { PgLatestPositionStore } from "../../services/query-api/src/store.ts";
-import { FixtureSource } from "../../services/opensky-adapter/src/client.ts";
+import { readFileSync } from "node:fs";
+import { parseStatesResponse, ReplaySource } from "bayt-al-hikma/opensky";
 import { OpenSkyPoller } from "../../services/opensky-adapter/src/poller.ts";
 import { TelemetryWriter } from "../../services/telemetry-writer/src/consumer.ts";
 import { TelemetryRepository } from "../../services/telemetry-writer/src/repository.ts";
@@ -132,7 +133,7 @@ describe("ingestion pipeline", () => {
       )
     ).rows[0]!;
     expect(row).toMatchObject({ lat: 23.8103, lon: 90.4125, asset_type: "vehicle", callsign: "T1" });
-    expect(BigInt(row.h3_cell)).toBe(h3CellBigInt(23.8103, 90.4125, H3_RES));
+    expect(BigInt(row.h3_cell)).toBe(latLngToCellBigInt(23.8103, 90.4125, H3_RES));
   });
 
   it("matches the database's own H3 function where the h3 extension is available", async () => {
@@ -196,7 +197,7 @@ describe("ingestion pipeline", () => {
 
   it("OpenSky adapter (fixture replay) lands aircraft as assets", async () => {
     const source = `${SRC}-sky`;
-    const poller = new OpenSkyPoller({ source: new FixtureSource(FIXTURE), producer, intervalMs: 10_000, assetSource: source });
+    const poller = new OpenSkyPoller({ source: new ReplaySource(parseStatesResponse(JSON.parse(readFileSync(FIXTURE, "utf8")))), producer, intervalMs: 10_000, assetSource: source });
     expect(await poller.tick()).toEqual({ fetched: 14, produced: 13 });
     const n = await until(
       () => count("SELECT count(*) AS n FROM telemetry WHERE source = $1", [source]),

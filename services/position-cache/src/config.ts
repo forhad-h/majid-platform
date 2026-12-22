@@ -1,4 +1,4 @@
-import { DEFAULT_H3_RESOLUTION } from "@majid/geo";
+import { DEFAULT_H3_RESOLUTION } from "@majid/contracts";
 
 export interface PositionCacheConfig {
   groupId: string;

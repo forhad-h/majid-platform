@@ -14,9 +14,9 @@ import { cpus } from "node:os";
 import { writeFileSync } from "node:fs";
 import { performance } from "node:perf_hooks";
 import { parseArgs } from "node:util";
-import { latLngToCell } from "h3-js";
+import { latLngToCell } from "bayt-al-hikma/h3";
 import { createPool, migrate, type Pool } from "@majid/db";
-import { h3CellBigInt } from "@majid/geo";
+import { latLngToCellBigInt } from "bayt-al-hikma/h3";
 import { createRedis, PositionCache, type PositionFix } from "@majid/positions";
 
 const { values: args } = parseArgs({
@@ -113,7 +113,7 @@ async function seedRedis(cache: PositionCache) {
     speed_mps: a.speed,
     heading_deg: a.heading,
     altitude_m: null,
-    h3_cell: h3CellBigInt(a.lat, a.lon).toString(),
+    h3_cell: latLngToCellBigInt(a.lat, a.lon, 8).toString(),
   }));
   for (let i = 0; i < fixes.length; i += 5000) await cache.apply(fixes.slice(i, i + 5000));
   return performance.now() - t0;
@@ -166,7 +166,7 @@ async function seedHistory(pool: Pool) {
       batch.ts.push(new Date(now - 60_000 - back * 1000).toISOString());
       batch.lat.push(lat);
       batch.lon.push(lon);
-      batch.h3.push(h3CellBigInt(lat, lon).toString());
+      batch.h3.push(latLngToCellBigInt(lat, lon, 8).toString());
     }
     if (batch.id.length >= 20_000) await flush();
   }

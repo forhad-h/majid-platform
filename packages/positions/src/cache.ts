@@ -1,5 +1,5 @@
 import { Redis, type RedisOptions } from "ioredis";
-import { bboxContains, enclosingCircle, haversineM, splitAntimeridian, type BBox } from "@majid/geo";
+import { bboxContains, enclosingCircle, haversineM, splitAntimeridian, type BBox } from "bayt-al-hikma/geo";
 import type { PositionFix } from "./fix.ts";
 import { chunk, encodeUpdate } from "./updates.ts";
 
@@ -167,7 +167,7 @@ export class PositionCache {
     const reachesPole = Math.abs(q.lat) + q.radiusM / 111_000 > POLAR_LAT;
     const keep = (f: PositionFix): NearbyFix | null => {
       if (sources && !sources.has(f.source)) return null;
-      const distanceM = haversineM(q.lon, q.lat, f.lon, f.lat);
+      const distanceM = haversineM(q, f);
       return distanceM <= q.radiusM ? { fix: f, distanceM } : null;
     };
 
@@ -244,7 +244,7 @@ export class PositionCache {
       for (const v of values) {
         if (!v) continue;
         const f = JSON.parse(v) as PositionFix;
-        if (q.bbox && !bboxContains(q.bbox, f.lon, f.lat)) continue;
+        if (q.bbox && !bboxContains(q.bbox, f)) continue;
         if (sources && !sources.has(f.source)) continue;
         if (q.filter && !q.filter(f)) continue;
         out.push(f);

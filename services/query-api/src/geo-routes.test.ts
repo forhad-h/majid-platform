@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { latLngToCell } from "h3-js";
+import { latLngToCell } from "bayt-al-hikma/h3";
 import { buildQueryApi } from "./app.ts";
 import { buildAreaSql, buildTrackSql, parseAssetRef, type AreaQuery, type HistoryStore } from "./history.ts";
 import type { AssetPosition, LatestPositionStore, LatestQuery, NearQuery } from "./store.ts";

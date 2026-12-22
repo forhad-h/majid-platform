@@ -1,4 +1,4 @@
-import { bboxContains, type BBox } from "@majid/geo";
+import { bboxContains, type BBox } from "bayt-al-hikma/geo";
 import type { PositionFix, SearchQuery } from "@majid/positions";
 import { SubscribeSchema, type ServerMessage } from "./protocol.ts";
 
@@ -92,7 +92,7 @@ export class LiveSession {
   private inside(f: PositionFix): boolean {
     const s = this.sub!;
     if (s.sources && !s.sources.has(f.source)) return false;
-    return s.bbox === null || bboxContains(s.bbox, f.lon, f.lat);
+    return s.bbox === null || bboxContains(s.bbox, f);
   }
 
   /** Changes from the cache. Keeps those this client should hear about. */

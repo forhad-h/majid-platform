@@ -32,7 +32,8 @@ This is the literal architecture of **Uber Movement, DoorDash Drive, BlueDot, an
 Phase 1 has started. Working today: live OpenSky aircraft (or a replayed sample)
 flowing through Redpanda into TimescaleDB, with H3 cells computed on insert, an
 HTTP ingestion gateway with idempotency keys, a Redis current-position cache, and a
-live web map that receives new fixes over WebSocket within a fraction of a second. The plan for the rest is in
+live web map that receives new fixes over WebSocket within a fraction of a second, and
+radius, polygon, H3 and history queries (5 km over 100K assets: p99 about 20 ms). The plan for the rest is in
 [design/build-roadmap.md](design/build-roadmap.md); early decisions are in
 [docs/adr](docs/adr).
 
@@ -62,14 +63,26 @@ curl -X POST localhost:8080/v1/telemetry \
        "ts":"2026-12-18T16:10:00Z","lat":23.78,"lon":90.40,"speed_mps":12}'
 ```
 
+Ask where things are (port 8090):
+
+```bash
+curl 'localhost:8090/v1/assets/near?lon=8.55&lat=47.45&radius_m=5000'          # now, nearest first
+curl 'localhost:8090/v1/assets/h3?cell=871f8eda6ffffff&k=2'                    # an H3 k-ring
+curl -X POST localhost:8090/v1/assets/within -H 'content-type: application/json' \
+  -d '{"polygon":{"type":"Polygon","coordinates":[[[8,47],[9,47],[9,48],[8,48],[8,47]]]}}'
+curl 'localhost:8090/v1/assets/near?lon=8.55&lat=47.45&radius_m=5000&from=2026-12-22T10:00:00Z'  # who passed by
+curl 'localhost:8090/v1/assets/opensky-sim:5ab001/history'                     # one track, last hour
+```
+
+`make bench-geo` benchmarks them on 100K seeded assets.
+
 `make test` runs unit tests; `make test-integration` runs the end-to-end tests
 against the dev stack; `make e2e-map` checks the running map in headless Chromium. `make help` lists everything.
 
 ### Layout
 
 ```
-packages/contracts     telemetry event schema and topic names
-packages/geo           H3 and bounding-box helpers
+packages/contracts     telemetry event (from bayt-al-hikma) and topic names
 packages/positions     Redis current-position cache and update channel
 packages/kafka         Kafka client, idempotent producer, topic setup
 packages/db            Postgres pool and migration runner
@@ -77,10 +90,11 @@ services/opensky-adapter   OpenSky -> telemetry.raw
 services/telemetry-writer  telemetry.raw -> TimescaleDB (+ DLQ)
 services/ingest-gateway    HTTP -> telemetry.raw
 services/position-cache    telemetry.raw -> Redis GEO cache, publishes each change
-services/query-api         latest positions for the map (GET /v1/assets/latest)
+services/query-api         positions and history: latest, near, within, h3, per-asset tracks
 services/live-gateway      WebSocket push of position changes per viewport (/v1/live)
 web/                       live map: React, MapLibre GL, deck.gl
 db/migrations          SQL migrations (schema from section 8)
+tests/bench            geospatial query benchmark
 infra/compose          dev stack
 edge/                  edge agents (later plans)
 design/, docs/         roadmap and ADRs

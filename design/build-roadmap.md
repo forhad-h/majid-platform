@@ -18,8 +18,8 @@ Status key: ✅ done · 🔜 next · ⬜ planned
 | 01 | Live slice: OpenSky → Kafka → TimescaleDB, plus ingestion gateway | 1 | ✅ |
 | 02 | Live map of moving assets | 2 | ✅ |
 | 03 | Current-position cache and WebSocket push | 2 | ✅ |
-| 04 | Geospatial query API with sub-100 ms p99 | 2 | 🔜 |
-| 05 | Protobuf contracts on the schema registry | 1 | ⬜ |
+| 04 | Geospatial query API with sub-100 ms p99 | 2 | ✅ |
+| 05 | Protobuf contracts on the schema registry | 1 | 🔜 |
 | 06 | MQTT bridge and simulated fleet | 1 | ⬜ |
 | 07 | Load test to 100K events/sec | 1 | ⬜ |
 | 08 | Retention, compression and analytics store | 2 | ⬜ |
@@ -104,7 +104,7 @@ subscribes for its padded view, falls back to polling while the socket is down a
 reconnects with backoff. Measured on the dev stack: Kafka to two browser windows in
 about 0.2 s. Decisions in [ADR 0003](../docs/adr/0003-position-cache-and-push.md).
 
-## 04 · Geospatial query API with sub-100 ms p99 🔜
+## 04 · Geospatial query API with sub-100 ms p99 ✅
 
 **Builds:** `within radius`, `within polygon` and `H3 k-ring` queries, served from
 Redis GEO for current positions and PostGIS/Timescale for history. A history
@@ -113,6 +113,16 @@ endpoint per asset with time range. A benchmark script with a seeded dataset of
 
 **Demo:** "find all units within 5 km of point X" with p99 under 100 ms, reported
 by the benchmark.
+
+**Delivered:** `GET /v1/assets/near` (nearest first, with distances),
+`POST /v1/assets/within` (GeoJSON polygon, antimeridian-aware) and
+`GET /v1/assets/h3` (cell and k) on the Redis cache, each answering from
+TimescaleDB with `from`/`to`; `GET /v1/assets/:asset/history` for one asset's track.
+The position cache now warms from the database after a Redis restart.
+`make bench-geo` seeds 100K assets and 1.2M history rows: the 5 km query's p99 is
+about 20 ms with 8 clients, every query under 80 ms; CI fails above 100 ms. Geometry,
+H3, OpenSky and the event contract now come from the shared package bayt-al-hikma.
+Decisions in [ADR 0004](../docs/adr/0004-geospatial-queries.md).
 
 ## 05 · Protobuf contracts on the schema registry
 

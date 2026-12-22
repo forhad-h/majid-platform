@@ -1,7 +1,8 @@
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest, type FastifyServerOptions } from "fastify";
 import { z } from "zod";
-import { cellToChildren } from "h3-js";
-import { DEFAULT_H3_RESOLUTION, parseBBox } from "@majid/geo";
+import { cellToChildren } from "bayt-al-hikma/h3";
+import { safeParseBBox } from "bayt-al-hikma/geo";
+import { DEFAULT_H3_RESOLUTION } from "@majid/contracts";
 import { cellsAsBigInt, h3Area, h3Contains, MAX_K, parsePolygon, polygonContains } from "./areas.ts";
 import type { AreaHit, AreaQuery, HistoryArea, HistoryStore } from "./history.ts";
 import type { LatestPositionStore } from "./store.ts";
@@ -185,7 +186,7 @@ export function buildQueryApi(opts: QueryApiOptions): FastifyInstance {
     const p = parsed.data;
     let bbox = null;
     if (p.bbox !== undefined) {
-      const b = parseBBox(p.bbox);
+      const b = safeParseBBox(p.bbox);
       if (!b.ok) return reply.code(400).send({ error: "invalid_query", detail: `bbox: ${b.error}` });
       bbox = b.bbox;
     }

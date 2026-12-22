@@ -1,9 +1,15 @@
 import { pino } from "pino";
 import { createIdempotentProducer, createKafka } from "@majid/kafka";
-import { FixtureSource, OpenSkyClient, type StatesSource } from "./client.ts";
+import { readFile } from "node:fs/promises";
+import {
+  creditsPerRequest,
+  effectivePollIntervalMs,
+  OpenSkyClient,
+  parseStatesResponse,
+  ReplaySource,
+} from "bayt-al-hikma/opensky";
 import { loadConfig } from "./config.ts";
-import { creditCost, effectivePollIntervalMs } from "./opensky.ts";
-import { OpenSkyPoller } from "./poller.ts";
+import { OpenSkyPoller, type StatesSource } from "./poller.ts";
 
 const log = pino({ name: "opensky-adapter" });
 const config = loadConfig();
@@ -11,15 +17,18 @@ const config = loadConfig();
 let source: StatesSource;
 let intervalMs: number;
 if (config.fixturePath) {
-  source = new FixtureSource(config.fixturePath);
+  // Replays the saved response as live: aircraft move along their track, stamped now.
+  source = new ReplaySource(parseStatesResponse(JSON.parse(await readFile(config.fixturePath, "utf8"))));
   // A fixture costs nothing, so honour any interval (default 10 s).
   intervalMs = config.requestedIntervalMs ?? 10_000;
   log.info({ fixture: config.fixturePath, intervalMs, assetSource: config.assetSource }, "replaying fixture");
 } else {
-  source = new OpenSkyClient({ bbox: config.bbox });
-  intervalMs = effectivePollIntervalMs(config.requestedIntervalMs, config.bbox, config.dailyCredits);
+  const client = new OpenSkyClient({ credentials: config.credentials, userAgent: "majid-platform/0.1 (opensky-adapter)" });
+  const box = config.bbox;
+  source = { fetchStates: () => client.fetchStatesOrThrow(box) };
+  intervalMs = effectivePollIntervalMs(config.requestedIntervalMs, box, config.dailyCredits);
   log.info(
-    { bbox: config.bbox, creditsPerRequest: creditCost(config.bbox), dailyCredits: config.dailyCredits, intervalMs },
+    { bbox: box, auth: client.auth, creditsPerRequest: creditsPerRequest(box), dailyCredits: config.dailyCredits, intervalMs },
     "polling OpenSky within the daily credit budget",
   );
 }

@@ -3,12 +3,12 @@
  * k-ring. Each gives a box that covers it (for the Redis GEO search and the
  * PostGIS index) and an exact test for a point.
  *
- * Kept inside the query API on purpose: the polygon and H3 helpers here are
- * candidates for the shared package across the platforms (see ADR 0004), and stay
- * small until that package exists.
+ * The geometry and H3 primitives come from the shared package (bayt-al-hikma). What
+ * is left here is the antimeridian handling of polygons, the k-ring's covering box
+ * and the circle's box: candidates to move into that package (see ADR 0004).
  */
-import { cellToBoundary, cellToLatLng, getResolution, gridDisk, isValidCell, latLngToCell } from "h3-js";
-import type { BBox } from "@majid/geo";
+import { pointInPolygon, type BBox } from "bayt-al-hikma/geo";
+import { cellToBigInt, cellToBoundary, cellToLatLng, getResolution, isValidCell, kRing, latLngToCell } from "bayt-al-hikma/h3";
 
 /** Metres per degree of latitude on the sphere haversineM uses. */
 const M_PER_DEG_LAT = (6_371_008.8 * Math.PI) / 180;
@@ -101,16 +101,9 @@ export function parsePolygon(input: unknown): PolygonResult {
 
 /** Even-odd point-in-polygon test, holes included. Points on an edge may go either way. */
 export function polygonContains(area: PolygonArea, lon: number, lat: number): boolean {
+  // The test is planar, so a polygon read in 0..360 takes the point in 0..360 too.
   const x = area.crossesAntimeridian && lon < 0 ? lon + 360 : lon;
-  let inside = false;
-  for (const ring of area.rings) {
-    for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
-      const [xi, yi] = ring[i]!;
-      const [xj, yj] = ring[j]!;
-      if (yi > lat !== yj > lat && x < ((xj - xi) * (lat - yi)) / (yj - yi) + xi) inside = !inside;
-    }
-  }
-  return inside;
+  return pointInPolygon({ lon: x, lat }, { type: "Polygon", coordinates: area.rings });
 }
 
 /** The polygon as GeoJSON for PostGIS, in the longitudes it was read in. */
@@ -147,13 +140,13 @@ export function h3Area(rawCell: string, k: number): H3Result {
   const cell = parseCell(rawCell);
   if (!cell) return { ok: false, error: "cell must be a valid H3 index (hex, or the decimal BIGINT form)" };
   if (!Number.isInteger(k) || k < 0 || k > MAX_K) return { ok: false, error: `k must be an integer from 0 to ${MAX_K}` };
-  const cells = new Set(gridDisk(cell, k));
+  const cells = new Set(kRing(cell, k));
   // The box of the whole disk: the centre cell's centre widened by the boundary of
   // every cell. Longitudes are measured from the centre so the box can cross 180°.
-  const [cLat, cLon] = cellToLatLng(cell);
+  const { lat: cLat, lon: cLon } = cellToLatLng(cell);
   let minDLon = 0, maxDLon = 0, minLat = cLat, maxLat = cLat;
   for (const c of cells) {
-    for (const [lat, lon] of cellToBoundary(c)) {
+    for (const [lon, lat] of cellToBoundary(c).coordinates[0]!) {
       let d = lon - cLon;
       if (d > 180) d -= 360;
       if (d < -180) d += 360;
@@ -176,7 +169,7 @@ export function h3Contains(area: H3Area, lon: number, lat: number): boolean {
 
 /** The k-ring's cells as BIGINT decimals, the form stored in `telemetry.h3_cell`. */
 export function cellsAsBigInt(cells: Iterable<string>): string[] {
-  return [...cells].map((c) => BigInt(`0x${c}`).toString());
+  return [...cells].map((c) => cellToBigInt(c).toString());
 }
 
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);

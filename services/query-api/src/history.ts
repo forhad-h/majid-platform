@@ -3,7 +3,7 @@
  * assets seen inside an area (circle, polygon, H3 cells) during a time range.
  */
 import type { Pool } from "@majid/db";
-import { splitAntimeridian } from "@majid/geo";
+import { splitAntimeridian } from "bayt-al-hikma/geo";
 import { circleBBox, polygonGeoJson, type PolygonArea } from "./areas.ts";
 
 export interface AssetRef {

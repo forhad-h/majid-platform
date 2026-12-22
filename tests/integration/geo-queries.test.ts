@@ -4,7 +4,7 @@
  * source names), both through the HTTP API.
  */
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { latLngToCell } from "h3-js";
+import { latLngToCell } from "bayt-al-hikma/h3";
 import type { TelemetryEvent } from "@majid/contracts";
 import { createPool, migrate, type Pool } from "@majid/db";
 import { createRedis, PositionCache, type PositionFix } from "@majid/positions";

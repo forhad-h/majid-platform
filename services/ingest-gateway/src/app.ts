@@ -1,23 +1,57 @@
 import { createHash, randomUUID } from "node:crypto";
 import Fastify, { type FastifyInstance, type FastifyServerOptions } from "fastify";
-import { z } from "zod";
 import {
   assetKey,
   encodeTelemetryMessage,
-  formatIssues,
+  parseTelemetryEvent,
   TELEMETRY_SCHEMA_VERSION,
-  TelemetryEventSchema,
   Topics,
   type TelemetryEvent,
 } from "@majid/contracts";
 import type { Producer } from "@majid/kafka";
 import type { IdempotencyStore, StoredResponse } from "./idempotency.ts";
 
-/** What devices send: the event envelope, where the gateway fills in version and id. */
-const InputEventSchema = TelemetryEventSchema.extend({
-  schema_version: z.literal(TELEMETRY_SCHEMA_VERSION).optional(),
-  event_id: z.string().min(1).max(200).optional(),
-});
+const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+
+/**
+ * Validates what devices send: the event envelope, where the gateway fills in the
+ * version and, when missing, the id. Returns the events or a description of every
+ * problem, prefixed with the event's index in a batch.
+ */
+export function parseInput(
+  body: unknown,
+  maxBatch: number,
+  eventId: (i: number) => string,
+): { ok: true; events: TelemetryEvent[] } | { ok: false; error: string } {
+  let inputs: unknown[];
+  let batch = false;
+  if (isObject(body) && "events" in body) {
+    const extra = Object.keys(body).filter((k) => k !== "events");
+    if (extra.length > 0) return { ok: false, error: `${extra[0]}: unknown field` };
+    if (!Array.isArray(body.events) || body.events.length < 1 || body.events.length > maxBatch) {
+      return { ok: false, error: `events: must be a list of 1 to ${maxBatch} events` };
+    }
+    inputs = body.events;
+    batch = true;
+  } else {
+    inputs = [body];
+  }
+  const events: TelemetryEvent[] = [];
+  const problems: string[] = [];
+  inputs.forEach((input, i) => {
+    if (isObject(input) && input.schema_version !== undefined && input.schema_version !== TELEMETRY_SCHEMA_VERSION) {
+      problems.push(`${batch ? `events.${i}.` : ""}schema_version: must be ${TELEMETRY_SCHEMA_VERSION}`);
+      return;
+    }
+    const filled = isObject(input)
+      ? { ...input, schema_version: TELEMETRY_SCHEMA_VERSION, event_id: input.event_id ?? eventId(i) }
+      : input;
+    const r = parseTelemetryEvent(filled);
+    if (r.ok) events.push(r.event);
+    else problems.push(batch ? r.error.split("; ").map((p) => `events.${i}.${p}`).join("; ") : r.error);
+  });
+  return problems.length > 0 ? { ok: false, error: problems.join("; ") } : { ok: true, events };
+}
 
 export interface GatewayOptions {
   producer: Pick<Producer, "send">;
@@ -33,10 +67,6 @@ const IDEMPOTENCY_KEY = /^[\x21-\x7e]{1,128}$/;
 export function buildGateway(opts: GatewayOptions): FastifyInstance {
   const app = Fastify({ logger: opts.logger ?? false, bodyLimit: 2 * 1024 * 1024 });
   const maxBatch = opts.maxBatch ?? 1000;
-  const BodySchema = z.union([
-    z.object({ events: z.array(InputEventSchema).min(1).max(maxBatch) }).strict(),
-    InputEventSchema,
-  ]);
 
   app.get("/healthz", async () => ({ status: "ok" }));
   app.get("/readyz", async (_req, reply) => {
@@ -45,17 +75,10 @@ export function buildGateway(opts: GatewayOptions): FastifyInstance {
   });
 
   async function accept(body: unknown, key: string | undefined): Promise<StoredResponse> {
-    const parsed = BodySchema.safeParse(body);
-    if (!parsed.success) {
-      return { status: 400, body: { error: "invalid_telemetry", detail: formatIssues(parsed.error) } };
-    }
-    const inputs = "events" in parsed.data ? parsed.data.events : [parsed.data];
-    const events: TelemetryEvent[] = inputs.map((e, i) => ({
-      ...e,
-      schema_version: TELEMETRY_SCHEMA_VERSION,
-      // A retried request with the same key gets the same ids, so downstream dedup works too.
-      event_id: e.event_id ?? (key ? `${key}#${i}` : randomUUID()),
-    }));
+    // A retried request with the same key gets the same ids, so downstream dedup works too.
+    const parsed = parseInput(body, maxBatch, (i) => (key ? `${key}#${i}` : randomUUID()));
+    if (!parsed.ok) return { status: 400, body: { error: "invalid_telemetry", detail: parsed.error } };
+    const events = parsed.events;
     try {
       await opts.producer.send({
         topic: Topics.TelemetryRaw,

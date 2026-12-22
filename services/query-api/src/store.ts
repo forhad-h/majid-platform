@@ -1,5 +1,5 @@
 import type { Pool } from "@majid/db";
-import { haversineM, splitAntimeridian, type BBox } from "@majid/geo";
+import { haversineM, splitAntimeridian, type BBox } from "bayt-al-hikma/geo";
 import type { PositionCache, PositionFix } from "@majid/positions";
 import { circleBBox } from "./areas.ts";
 
@@ -112,7 +112,7 @@ export class PgLatestPositionStore implements LatestPositionStore {
       limit: PG_FILTER_SCAN_LIMIT,
     });
     return rows
-      .map((position) => ({ position, distanceM: haversineM(q.lon, q.lat, position.lon, position.lat) }))
+      .map((position) => ({ position, distanceM: haversineM(q, position) }))
       .filter((h) => h.distanceM <= q.radiusM)
       .sort((a, b) => a.distanceM - b.distanceM)
       .slice(0, q.limit);

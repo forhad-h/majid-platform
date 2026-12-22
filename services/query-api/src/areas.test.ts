@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { cellToParent, latLngToCell } from "h3-js";
-import { haversineM } from "@majid/geo";
+import { cellToParent, latLngToCell } from "bayt-al-hikma/h3";
+import { haversineM } from "bayt-al-hikma/geo";
 import { circleBBox, h3Area, h3Contains, parseCell, parsePolygon, polygonContains, polygonGeoJson } from "./areas.ts";
 
 const square = (x0: number, y0: number, x1: number, y1: number) => [
@@ -21,7 +21,7 @@ describe("circleBBox", () => {
       const lat2 = Math.asin(Math.sin(lat1) * Math.cos(d) + Math.cos(lat1) * Math.sin(d) * Math.cos(br));
       const lon2 = lon1 + Math.atan2(Math.sin(br) * Math.sin(d) * Math.cos(lat1), Math.cos(d) - Math.sin(lat1) * Math.sin(lat2));
       const [x, y] = [(lon2 * 180) / Math.PI, (lat2 * 180) / Math.PI];
-      expect(haversineM(90.4, 23.8, x, y)).toBeLessThan(5000);
+      expect(haversineM({ lon: 90.4, lat: 23.8 }, { lon: x, lat: y })).toBeLessThan(5000);
       expect(x >= b.minLon && x <= b.maxLon && y >= b.minLat && y <= b.maxLat).toBe(true);
     }
   });

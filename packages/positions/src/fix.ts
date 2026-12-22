@@ -1,5 +1,5 @@
 import { assetKey, type TelemetryEvent } from "@majid/contracts";
-import { h3CellBigInt } from "@majid/geo";
+import { latLngToCellBigInt } from "bayt-al-hikma/h3";
 
 /**
  * One asset's current position as the live path carries it: in the Redis cache, on
@@ -40,7 +40,7 @@ export function fixFromEvent(e: TelemetryEvent, h3Resolution: number): PositionF
     speed_mps: e.speed_mps ?? null,
     heading_deg: e.heading_deg ?? null,
     altitude_m: e.altitude_m ?? null,
-    h3_cell: h3CellBigInt(e.lat, e.lon, h3Resolution).toString(),
+    h3_cell: latLngToCellBigInt(e.lat, e.lon, h3Resolution).toString(),
   };
 }
 

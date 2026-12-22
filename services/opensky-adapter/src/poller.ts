@@ -1,7 +1,17 @@
 import { assetKey, encodeTelemetryMessage, Topics } from "@majid/contracts";
 import type { Producer } from "@majid/kafka";
-import { RateLimitedError, type StatesSource } from "./client.ts";
-import { mapStates } from "./opensky.ts";
+import {
+  abortableSleep,
+  nextPollDelayMs,
+  OpenSkyRateLimitedError,
+  statesToPositionEvents,
+  type StatesResponse,
+} from "bayt-al-hikma/opensky";
+
+/** Where states come from: the shared OpenSky client, or a replayed fixture. */
+export interface StatesSource {
+  fetchStates(): Promise<StatesResponse> | StatesResponse;
+}
 
 export interface PollerLogger {
   info(obj: object, msg?: string): void;
@@ -23,13 +33,6 @@ export interface TickResult {
   produced: number;
 }
 
-export const abortableSleep = (ms: number, signal: AbortSignal): Promise<void> =>
-  new Promise((resolve) => {
-    if (signal.aborted) return resolve();
-    const t = setTimeout(resolve, ms);
-    signal.addEventListener("abort", () => (clearTimeout(t), resolve()), { once: true });
-  });
-
 /** Polls OpenSky (or a fixture) and produces one telemetry event per positioned aircraft. */
 export class OpenSkyPoller {
   private failures = 0;
@@ -38,7 +41,8 @@ export class OpenSkyPoller {
 
   async tick(): Promise<TickResult> {
     const resp = await this.opts.source.fetchStates();
-    const events = mapStates(resp, this.opts.assetSource ?? "opensky");
+    // Geometric altitude, falling back to barometric, as Ibn Majid has stored since plan 01.
+    const events = statesToPositionEvents(resp, { source: this.opts.assetSource ?? "opensky", altitude: "geo" });
     if (events.length > 0) {
       await this.opts.producer.send({
         topic: Topics.TelemetryRaw,
@@ -50,10 +54,15 @@ export class OpenSkyPoller {
 
   /** Delay before the next poll after a tick that threw. */
   delayAfterError(err: unknown): number {
-    if (err instanceof RateLimitedError) return err.retryAfterSeconds * 1000;
-    this.failures += 1;
-    const backoff = this.opts.intervalMs * 2 ** Math.min(this.failures - 1, 6);
-    return Math.min(backoff, this.opts.maxBackoffMs ?? 30 * 60_000);
+    const rateLimited = err instanceof OpenSkyRateLimitedError;
+    if (!rateLimited) this.failures += 1;
+    return nextPollDelayMs({
+      intervalMs: this.opts.intervalMs,
+      failures: this.failures,
+      rateLimited,
+      retryAfterMs: rateLimited && err.retryAfterSeconds != null ? err.retryAfterSeconds * 1000 : null,
+      maxBackoffMs: this.opts.maxBackoffMs ?? 30 * 60_000,
+    });
   }
 
   async run(signal: AbortSignal): Promise<void> {

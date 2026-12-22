@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { TelemetryEvent } from "@majid/contracts";
-import { h3CellBigInt } from "@majid/geo";
+import { latLngToCellBigInt } from "bayt-al-hikma/h3";
 import { fixFromEvent, newestPerAsset } from "./fix.ts";
 import { positionKeys } from "./cache.ts";
 import { chunk, decodeUpdate, encodeUpdate } from "./updates.ts";
@@ -29,7 +29,7 @@ describe("fixFromEvent", () => {
       altitude_m: null,
       callsign: "SWR12",
     });
-    expect(f.h3_cell).toBe(h3CellBigInt(47.45, 8.56, 8).toString());
+    expect(f.h3_cell).toBe(latLngToCellBigInt(47.45, 8.56, 8).toString());
   });
 });
 

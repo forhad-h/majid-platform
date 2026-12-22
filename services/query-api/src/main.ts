@@ -1,5 +1,5 @@
 import { createPool } from "@majid/db";
-import { DEFAULT_H3_RESOLUTION } from "@majid/geo";
+import { DEFAULT_H3_RESOLUTION } from "@majid/contracts";
 import { createRedis, PositionCache } from "@majid/positions";
 import { buildQueryApi } from "./app.ts";
 import { PgHistoryStore } from "./history.ts";
