@@ -54,3 +54,4 @@ export async function ensureTopics(
     await admin.disconnect();
   }
 }
+export * from "./schema.ts";

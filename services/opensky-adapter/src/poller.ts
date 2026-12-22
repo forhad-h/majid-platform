@@ -1,4 +1,4 @@
-import { assetKey, encodeTelemetryMessage, Topics } from "@majid/contracts";
+import { assetKey, encodeTelemetryMessage, Topics, type TelemetryEncoder } from "@majid/contracts";
 import type { Producer } from "@majid/kafka";
 import {
   abortableSleep,
@@ -21,6 +21,8 @@ export interface PollerLogger {
 export interface PollerOptions {
   source: StatesSource;
   producer: Pick<Producer, "send">;
+  /** Kafka value encoding; v1 JSON unless main passes the registered Protobuf encoder. */
+  encode?: TelemetryEncoder;
   intervalMs: number;
   assetSource?: string;
   log?: PollerLogger;
@@ -44,9 +46,10 @@ export class OpenSkyPoller {
     // Geometric altitude, falling back to barometric, as Ibn Majid has stored since plan 01.
     const events = statesToPositionEvents(resp, { source: this.opts.assetSource ?? "opensky", altitude: "geo" });
     if (events.length > 0) {
+      const encode = this.opts.encode ?? encodeTelemetryMessage;
       await this.opts.producer.send({
         topic: Topics.TelemetryRaw,
-        messages: events.map((e) => ({ key: assetKey(e), value: encodeTelemetryMessage(e) })),
+        messages: events.map((e) => ({ key: assetKey(e), value: encode(e) })),
       });
     }
     return { fetched: resp.states?.length ?? 0, produced: events.length };

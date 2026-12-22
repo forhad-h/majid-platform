@@ -19,6 +19,7 @@
     "test:e2e": "tsx tests/e2e/map-smoke.ts",
     "db:migrate": "tsx packages/db/src/cli/migrate.ts",
     "kafka:topics": "tsx packages/kafka/src/cli/create-topics.ts",
+    "schema:register": "tsx packages/kafka/src/cli/register-schemas.ts",
     "dev:gateway": "tsx services/ingest-gateway/src/main.ts",
     "dev:writer": "tsx services/telemetry-writer/src/main.ts",
     "dev:adapter": "tsx services/opensky-adapter/src/main.ts",
@@ -39,6 +40,6 @@
     "vitest": "^5.1.2"
   },
   "dependencies": {
-    "bayt-al-hikma": "https://github.com/forhad-h/bayt-al-hikma/releases/download/v0.1.0/bayt-al-hikma-0.1.0.tgz"
+    "bayt-al-hikma": "https://github.com/forhad-h/bayt-al-hikma/releases/download/v0.2.0/bayt-al-hikma-0.2.0.tgz"
   }
 }

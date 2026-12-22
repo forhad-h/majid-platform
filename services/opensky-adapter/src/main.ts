@@ -1,5 +1,5 @@
 import { pino } from "pino";
-import { createIdempotentProducer, createKafka } from "@majid/kafka";
+import { createIdempotentProducer, createKafka, telemetryEncoderFromEnv } from "@majid/kafka";
 import { readFile } from "node:fs/promises";
 import {
   creditsPerRequest,
@@ -33,6 +33,9 @@ if (config.fixturePath) {
   );
 }
 
+const { encoding, schemaId, encode } = await telemetryEncoderFromEnv();
+log.info({ encoding, schemaId }, "telemetry encoding");
+
 const producer = createIdempotentProducer(createKafka("opensky-adapter"));
 await producer.connect();
 
@@ -44,5 +47,5 @@ const stop = (signal: string) => {
 process.once("SIGINT", () => stop("SIGINT"));
 process.once("SIGTERM", () => stop("SIGTERM"));
 
-await new OpenSkyPoller({ source, producer, intervalMs, assetSource: config.assetSource, log }).run(controller.signal);
+await new OpenSkyPoller({ source, producer, encode, intervalMs, assetSource: config.assetSource, log }).run(controller.signal);
 await producer.disconnect();

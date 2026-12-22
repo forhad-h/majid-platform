@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { decodeTelemetryMessage, Topics } from "@majid/contracts";
+import { decodeTelemetryMessage, telemetryEncoder, Topics } from "@majid/contracts";
 import { OpenSkyRateLimitedError, parseStatesResponse, ReplaySource } from "bayt-al-hikma/opensky";
 import { loadConfig } from "./config.ts";
 import { OpenSkyPoller } from "./poller.ts";
@@ -26,6 +26,17 @@ describe("OpenSkyPoller", () => {
     expect(call.topic).toBe(Topics.TelemetryRaw);
     expect(call.messages[0]!.key).toBe("opensky-sim:5ab001");
     expect(decodeTelemetryMessage(call.messages[0]!.value).ok).toBe(true);
+  });
+
+  it("produces with the encoder it is given (v2 Protobuf from main)", async () => {
+    const send = vi.fn(async () => []);
+    const poller = new OpenSkyPoller({ source: fixture(), producer: { send }, encode: telemetryEncoder("protobuf", 42), intervalMs: 10_000 });
+    await poller.tick();
+    const call = (send.mock.calls[0] as unknown as [{ messages: { value: Buffer }[] }])[0];
+    const value = call.messages[0]!.value;
+    expect(value[0]).toBe(0);
+    expect(value.readUInt32BE(1)).toBe(42);
+    expect(decodeTelemetryMessage(value).ok).toBe(true);
   });
 
   it("waits as long as OpenSky says after a 429, and backs off on other errors", () => {
