@@ -39,7 +39,8 @@ describe("fixesFromMessages", () => {
 
 describe("loadConfig", () => {
   it("has defaults and starts new groups at the newest messages", () => {
-    expect(loadConfig({})).toMatchObject({ groupId: "position-cache", fromBeginning: false, retentionSeconds: 3600, h3Resolution: 8 });
+    expect(loadConfig({})).toMatchObject({ groupId: "position-cache", fromBeginning: false, retentionSeconds: 3600, h3Resolution: 8, warmFromDatabase: true });
+    expect(loadConfig({ POSITION_CACHE_WARM: "false" }).warmFromDatabase).toBe(false);
   });
 
   it("rejects bad numbers", () => {

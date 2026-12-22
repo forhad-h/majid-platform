@@ -1,5 +1,5 @@
 import { assetKey, type TelemetryEvent } from "@majid/contracts";
-import { h3CellBigInt } from "@majid/geo";
+import { latLngToCellBigInt } from "bayt-al-hikma/h3";
 import type { Pool, PoolClient } from "@majid/db";
 
 interface CachedAsset {
@@ -155,7 +155,7 @@ export class TelemetryRepository {
       events.map((e) => e.accuracy_m ?? null),
       events.map((e) => e.battery_pct ?? null),
       events.map((e) => e.source),
-      events.map((e) => h3CellBigInt(e.lat, e.lon, this.h3Resolution).toString()),
+      events.map((e) => latLngToCellBigInt(e.lat, e.lon, this.h3Resolution).toString()),
       events.map((e) => e.signature ?? null),
     ]);
     return r.rowCount ?? 0;

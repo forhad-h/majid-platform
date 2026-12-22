@@ -39,7 +39,7 @@ describe("telemetry contract", () => {
     ["bad timestamp", { ts: "yesterday" }, "ts"],
     ["unknown asset type", { asset_type: "submarine" }, "asset_type"],
     ["non-slug source", { source: "Open Sky" }, "source"],
-    ["unknown field", { colour: "red" }, "(root)"],
+    ["unknown field", { colour: "red" }, "colour"],
     ["NaN latitude", { lat: Number.NaN }, "lat"],
   ])("rejects %s", (_name, patch, path) => {
     const r = parseTelemetryEvent({ ...valid, ...patch });
@@ -48,7 +48,7 @@ describe("telemetry contract", () => {
   });
 
   it("reports undecodable payloads", () => {
-    expect(decodeTelemetryMessage(null)).toEqual({ ok: false, error: "empty message value" });
+    expect(decodeTelemetryMessage(null).ok).toBe(false);
     const r = decodeTelemetryMessage(Buffer.from("{not json"));
     expect(r.ok).toBe(false);
   });

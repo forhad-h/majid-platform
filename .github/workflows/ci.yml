@@ -72,6 +72,12 @@ jobs:
           echo "an API or the map did not start"; tail -n 50 .tmp/e2e/*.log; exit 1
       - name: Map smoke test (headless Chromium)
         run: npm run test:e2e
+      # After the map test: the benchmark's 100K assets would otherwise warm into the
+      # cache the map test reads.
+      - name: Geospatial query benchmark (100K assets, 5 km p99 under 100 ms)
+        run: |
+          npm run bench:geo -- --requests 1000 --assert-p99 100 --report .tmp/e2e/bench-geo.md
+          cat .tmp/e2e/bench-geo.md >> "$GITHUB_STEP_SUMMARY"
       - name: Map screenshots and service logs
         if: always()
         uses: actions/upload-artifact@v4

@@ -107,5 +107,9 @@ test-integration: ## Integration tests against the running dev stack (make up fi
 e2e-map: ## Browser smoke test of the map (needs the slice, position cache, both APIs and the map running)
 	npm run test:e2e
 
+.PHONY: bench-geo
+bench-geo: ## Benchmark the geospatial queries on 100K seeded assets (make up first)
+	npm run bench:geo -- --report .tmp/bench-geo.md
+
 .PHONY: check
 check: typecheck test ## Type-check and unit tests

@@ -1,6 +1,8 @@
 import { createPool } from "@majid/db";
+import { DEFAULT_H3_RESOLUTION } from "@majid/contracts";
 import { createRedis, PositionCache } from "@majid/positions";
 import { buildQueryApi } from "./app.ts";
+import { PgHistoryStore } from "./history.ts";
 import { PgLatestPositionStore, RedisLatestPositionStore, type LatestPositionStore } from "./store.ts";
 
 const port = Number(process.env.QUERY_API_PORT ?? 8090);
@@ -13,12 +15,19 @@ const corsOrigins = (process.env.QUERY_API_CORS_ORIGINS ?? "")
 // asset_latest_position view, as before the cache existed.
 const storeKind = process.env.POSITION_STORE ?? "redis";
 if (storeKind !== "redis" && storeKind !== "postgres") throw new Error(`POSITION_STORE must be redis or postgres, got ${storeKind}`);
-const pool = storeKind === "postgres" ? createPool() : null;
+// History (tracks and area queries over a time range) always reads TimescaleDB.
+const pool = createPool(undefined, Number(process.env.QUERY_API_PG_POOL ?? 10));
 const redis = storeKind === "redis" ? createRedis() : null;
-const store: LatestPositionStore = pool ? new PgLatestPositionStore(pool) : new RedisLatestPositionStore(new PositionCache(redis!));
+// The key prefix lets a benchmark run against its own cache beside the dev one.
+const store: LatestPositionStore = redis
+  ? new RedisLatestPositionStore(new PositionCache(redis, process.env.POSITION_KEY_PREFIX || undefined))
+  : new PgLatestPositionStore(pool);
+const storedH3Resolution = Number(process.env.H3_RESOLUTION ?? DEFAULT_H3_RESOLUTION);
 
 const app = buildQueryApi({
   store,
+  history: new PgHistoryStore(pool),
+  storedH3Resolution,
   corsOrigins,
   logger: { level: process.env.LOG_LEVEL ?? "info" },
 });
@@ -26,7 +35,7 @@ await app.listen({ host: "0.0.0.0", port });
 
 async function shutdown() {
   await app.close();
-  await pool?.end();
+  await pool.end();
   redis?.disconnect();
   process.exit(0);
 }

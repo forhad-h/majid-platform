@@ -1,4 +1,4 @@
-import { DEFAULT_H3_RESOLUTION } from "@majid/geo";
+import { DEFAULT_H3_RESOLUTION } from "@majid/contracts";
 
 export interface PositionCacheConfig {
   groupId: string;
@@ -8,6 +8,8 @@ export interface PositionCacheConfig {
   /** Assets with no fix for this long leave the cache. */
   retentionSeconds: number;
   pruneEveryMs: number;
+  /** Fill an empty cache from TimescaleDB's latest positions on start. */
+  warmFromDatabase: boolean;
 }
 
 const int = (v: string | undefined, fallback: number, name: string, min: number, max: number) => {
@@ -27,5 +29,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): PositionCacheC
     fromBeginning: (env.POSITION_CACHE_FROM_BEGINNING ?? "false") === "true",
     retentionSeconds: int(env.POSITION_RETENTION_SECONDS, 3600, "POSITION_RETENTION_SECONDS", 60, 7 * 86400),
     pruneEveryMs: 30_000,
+    warmFromDatabase: (env.POSITION_CACHE_WARM ?? "true") !== "false",
   };
 }

@@ -21,8 +21,9 @@ const asset = (i: number): AssetPosition => ({
 function setup(rows: AssetPosition[] = [asset(1)], store?: Partial<LatestPositionStore>) {
   const latest = vi.fn(async (q: LatestQuery) => rows.slice(0, q.limit));
   const ping = vi.fn(async () => {});
+  const near = vi.fn(async () => []);
   const app = buildQueryApi({
-    store: { latest, ping, ...store },
+    store: { latest, near, ping, ...store },
     maxLimit: 3,
     now: () => new Date("2026-12-18T16:00:05Z"),
     corsOrigins: ["http://localhost:5173"],
