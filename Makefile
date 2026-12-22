@@ -19,9 +19,9 @@ install: ## Install Node dependencies
 	npm ci
 
 .PHONY: up
-up: ## Start Redpanda, TimescaleDB and Redis, then migrate and create topics
+up: ## Start Redpanda, TimescaleDB and Redis, then migrate, create topics and register schemas
 	$(COMPOSE) up -d --wait redpanda timescaledb redis
-	$(MAKE) migrate topics
+	$(MAKE) migrate topics schema
 
 .PHONY: down
 down: ## Stop the dev stack (keeps data)
@@ -42,6 +42,10 @@ migrate: ## Apply database migrations
 .PHONY: topics
 topics: ## Create Kafka topics (idempotent)
 	npm run kafka:topics
+
+.PHONY: schema
+schema: ## Register the v2 telemetry schema (Protobuf, BACKWARD) on the schema registry
+	npm run schema:register
 
 .PHONY: dev-gateway
 dev-gateway: ## Run the ingestion gateway on :8080

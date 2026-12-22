@@ -6,6 +6,7 @@ import {
   parseTelemetryEvent,
   TELEMETRY_SCHEMA_VERSION,
   Topics,
+  type TelemetryEncoder,
   type TelemetryEvent,
 } from "@majid/contracts";
 import type { Producer } from "@majid/kafka";
@@ -55,6 +56,8 @@ export function parseInput(
 
 export interface GatewayOptions {
   producer: Pick<Producer, "send">;
+  /** Kafka value encoding; v1 JSON unless main passes the registered Protobuf encoder. */
+  encode?: TelemetryEncoder;
   idempotency: IdempotencyStore;
   isReady?: () => boolean;
   maxBatch?: number;
@@ -67,6 +70,7 @@ const IDEMPOTENCY_KEY = /^[\x21-\x7e]{1,128}$/;
 export function buildGateway(opts: GatewayOptions): FastifyInstance {
   const app = Fastify({ logger: opts.logger ?? false, bodyLimit: 2 * 1024 * 1024 });
   const maxBatch = opts.maxBatch ?? 1000;
+  const encode = opts.encode ?? encodeTelemetryMessage;
 
   app.get("/healthz", async () => ({ status: "ok" }));
   app.get("/readyz", async (_req, reply) => {
@@ -83,7 +87,7 @@ export function buildGateway(opts: GatewayOptions): FastifyInstance {
       await opts.producer.send({
         topic: Topics.TelemetryRaw,
         acks: -1,
-        messages: events.map((e) => ({ key: assetKey(e), value: encodeTelemetryMessage(e) })),
+        messages: events.map((e) => ({ key: assetKey(e), value: encode(e) })),
       });
     } catch (err) {
       app.log.error({ err }, "kafka produce failed");

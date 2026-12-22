@@ -36,6 +36,7 @@ jobs:
       DATABASE_URL: postgres://majid:majid@localhost:5432/majid
       KAFKA_BROKERS: localhost:19092
       REDIS_URL: redis://localhost:6379
+      SCHEMA_REGISTRY_URL: http://localhost:18081
       KAFKAJS_NO_PARTITIONER_WARNING: "1"
     steps:
       - uses: actions/checkout@v4
@@ -48,6 +49,8 @@ jobs:
         run: docker compose -f infra/compose/docker-compose.yml up -d --wait redpanda timescaledb redis
       - run: npm run db:migrate
       - run: npm run kafka:topics
+      - name: Register the telemetry schema (BACKWARD)
+        run: npm run schema:register
       - run: npm run test:integration
       - name: Install Chromium for the map smoke test
         run: npx playwright install --with-deps chromium

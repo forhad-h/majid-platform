@@ -19,8 +19,8 @@ Status key: ✅ done · 🔜 next · ⬜ planned
 | 02 | Live map of moving assets | 2 | ✅ |
 | 03 | Current-position cache and WebSocket push | 2 | ✅ |
 | 04 | Geospatial query API with sub-100 ms p99 | 2 | ✅ |
-| 05 | Protobuf contracts on the schema registry | 1 | 🔜 |
-| 06 | MQTT bridge and simulated fleet | 1 | ⬜ |
+| 05 | Protobuf contracts on the schema registry | 1 | ✅ |
+| 06 | MQTT bridge and simulated fleet | 1 | 🔜 |
 | 07 | Load test to 100K events/sec | 1 | ⬜ |
 | 08 | Retention, compression and analytics store | 2 | ⬜ |
 | 09 | Geofences and real-time alerts | 2 | ⬜ |
@@ -124,13 +124,23 @@ about 20 ms with 8 clients, every query under 80 ms; CI fails above 100 ms. Geom
 H3, OpenSky and the event contract now come from the shared package bayt-al-hikma.
 Decisions in [ADR 0004](../docs/adr/0004-geospatial-queries.md).
 
-## 05 · Protobuf contracts on the schema registry
+## 05 · Protobuf contracts on the schema registry ✅
 
 **Builds:** `telemetry.proto` (v2) in `packages/contracts`, registered in Redpanda's
 schema registry with backward compatibility. Producers write Protobuf; the writer
 reads v1 JSON and v2 Protobuf during migration.
 
 **Demo:** a breaking schema change is rejected by the registry in CI.
+
+**Delivered:** the v2 schema lives in the shared package (bayt-al-hikma 0.2.0,
+`spec/position-event.v2.proto`), with the codec and a schema registry client, so the
+other platforms read the same contract. Ibn Majid registers it as
+`telemetry.raw-value` with BACKWARD compatibility (`make schema`, and every producer
+at startup). The OpenSky adapter and the gateway produce framed Protobuf
+(`TELEMETRY_ENCODING=json` switches back); the writer and the position cache read
+both. `tests/integration/schema-registry.test.ts` shows the registry rejecting a
+type change and a renamed message, and accepting an added optional field.
+See [ADR 0005](../docs/adr/0005-protobuf-contracts.md).
 
 ## 06 · MQTT bridge and simulated fleet
 

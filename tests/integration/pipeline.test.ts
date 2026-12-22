@@ -5,10 +5,18 @@
  */
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { fileURLToPath } from "node:url";
-import { encodeTelemetryMessage, Topics, type TelemetryEvent } from "@majid/contracts";
+import { encodeTelemetryMessage, telemetryEncoder, Topics, type TelemetryEvent } from "@majid/contracts";
 import { createPool, migrate, type Pool } from "@majid/db";
 import { latLngToCellBigInt } from "bayt-al-hikma/h3";
-import { createIdempotentProducer, createKafka, ensureTopics, type Consumer, type Producer } from "@majid/kafka";
+import {
+  createIdempotentProducer,
+  createKafka,
+  ensureTopics,
+  registerTelemetrySchema,
+  schemaRegistryFromEnv,
+  type Consumer,
+  type Producer,
+} from "@majid/kafka";
 import { buildGateway } from "../../services/ingest-gateway/src/app.ts";
 import { MemoryIdempotencyStore } from "../../services/ingest-gateway/src/idempotency.ts";
 import { buildQueryApi } from "../../services/query-api/src/app.ts";
@@ -136,6 +144,42 @@ describe("ingestion pipeline", () => {
     expect(BigInt(row.h3_cell)).toBe(latLngToCellBigInt(23.8103, 90.4125, H3_RES));
   });
 
+  it("stores v2 Protobuf fixes from the gateway next to v1 JSON ones", async () => {
+    const schemaId = await registerTelemetrySchema(schemaRegistryFromEnv());
+    const gateway = buildGateway({
+      producer,
+      encode: telemetryEncoder("protobuf", schemaId),
+      idempotency: new MemoryIdempotencyStore(60_000),
+    });
+    const res = await gateway.inject({
+      method: "POST",
+      url: "/v1/telemetry",
+      payload: {
+        source: `${SRC}-pb`,
+        external_id: "van-9",
+        asset_type: "vehicle",
+        ts: "2026-12-18T10:05:00.250Z",
+        lat: 23.75,
+        lon: 90.39,
+        heading_deg: 45,
+        asset_metadata: { fleet: "north" },
+      },
+    });
+    expect(res.statusCode).toBe(202);
+    const row = await until(
+      async () =>
+        (
+          await pool.query<{ ts: Date; lat: number; heading_deg: number | null }>(
+            `SELECT t.ts, ST_Y(t.geom) AS lat, t.heading_deg FROM telemetry t WHERE t.source = $1`,
+            [`${SRC}-pb`],
+          )
+        ).rows[0],
+      (r) => r !== undefined,
+    );
+    expect(row).toMatchObject({ lat: 23.75, heading_deg: 45 });
+    expect(row!.ts.toISOString()).toBe("2026-12-18T10:05:00.250Z");
+  });
+
   it("matches the database's own H3 function where the h3 extension is available", async () => {
     const available = await count("SELECT count(*) AS n FROM pg_available_extensions WHERE name = 'h3'");
     if (!available) return;
@@ -185,13 +229,16 @@ describe("ingestion pipeline", () => {
       messages: [
         { key: `${SRC}:bad-json`, value: Buffer.from("{oops") },
         { key: `${SRC}:bad-lat`, value: Buffer.from(JSON.stringify({ schema_version: 1, lat: 999 })) },
+        // A registry frame around bytes that aren't a telemetry event.
+        { key: `${SRC}:bad-proto`, value: Buffer.from([0, 0, 0, 0, 1, 0, 0xff, 0xff, 0xff]) },
       ],
     });
     const seen = await until(
       async () => dlqSeen.filter((m) => m.key?.startsWith(SRC)),
-      (v) => v.length >= 2,
+      (v) => v.length >= 3,
     );
-    expect(seen.map((m) => m.key).sort()).toEqual([`${SRC}:bad-json`, `${SRC}:bad-lat`]);
+    expect(seen.map((m) => m.key).sort()).toEqual([`${SRC}:bad-json`, `${SRC}:bad-lat`, `${SRC}:bad-proto`]);
+    expect(seen.find((m) => m.key === `${SRC}:bad-proto`)!.error).toContain("Protobuf");
     expect(seen.find((m) => m.key === `${SRC}:bad-json`)!.error).toContain("invalid JSON");
   });
 
