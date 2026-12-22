@@ -20,8 +20,8 @@ Status key: ✅ done · 🔜 next · ⬜ planned
 | 03 | Current-position cache and WebSocket push | 2 | ✅ |
 | 04 | Geospatial query API with sub-100 ms p99 | 2 | ✅ |
 | 05 | Protobuf contracts on the schema registry | 1 | ✅ |
-| 06 | MQTT bridge and simulated fleet | 1 | 🔜 |
-| 07 | Load test to 100K events/sec | 1 | ⬜ |
+| 06 | MQTT bridge and simulated fleet | 1 | ✅ |
+| 07 | Load test to 100K events/sec | 1 | 🔜 |
 | 08 | Retention, compression and analytics store | 2 | ⬜ |
 | 09 | Geofences and real-time alerts | 2 | ⬜ |
 | 10 | Gateway hardening: mTLS, device identity, shared idempotency | 1 | ⬜ |
@@ -142,12 +142,21 @@ both. `tests/integration/schema-registry.test.ts` shows the registry rejecting a
 type change and a renamed message, and accepting an added optional field.
 See [ADR 0005](../docs/adr/0005-protobuf-contracts.md).
 
-## 06 · MQTT bridge and simulated fleet
+## 06 · MQTT bridge and simulated fleet ✅
 
 **Builds:** EMQX in the dev stack, a bridge from `fleet/+/telemetry` to Kafka, and a
 simulator that drives N vehicles along road-like paths over MQTT.
 
 **Demo:** 1,000 simulated vans appear on the map next to aircraft.
+
+**Delivered:** EMQX 5.8 in the dev stack (`make up`); `services/mqtt-bridge` reads
+`fleet/<vehicle-id>/telemetry` through a shared subscription, takes the vehicle id
+from the topic, validates each fix, and batches them to `telemetry.raw` as v2
+Protobuf (bad ones to `telemetry.dlq`); `services/fleet-sim` drives N vans around a
+rotated street grid in Zurich, publishing once a second over QoS 1
+(`make dev-mqtt-bridge`, `make dev-fleet-sim`). CI runs 1,000 vans and checks they
+all reach the query API and the map (`npm run fleet:check`, screenshot
+`fleet.png`). See [ADR 0006](../docs/adr/0006-mqtt-fleet.md).
 
 ## 07 · Load test to 100K events/sec
 
