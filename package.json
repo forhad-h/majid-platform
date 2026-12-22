@@ -26,6 +26,9 @@
     "dev:position-cache": "tsx services/position-cache/src/main.ts",
     "dev:query-api": "tsx services/query-api/src/main.ts",
     "dev:live-gateway": "tsx services/live-gateway/src/main.ts",
+    "dev:mqtt-bridge": "tsx services/mqtt-bridge/src/main.ts",
+    "dev:fleet-sim": "tsx services/fleet-sim/src/main.ts",
+    "fleet:check": "tsx tests/e2e/fleet-check.ts",
     "dev:web": "npm run dev -w web",
     "build:web": "npm run build -w web",
     "bench:geo": "tsx tests/bench/geo-queries.ts"

@@ -29,7 +29,7 @@ jobs:
         run: npm run build:web
 
   integration:
-    name: Integration (Redpanda + TimescaleDB + Redis) and map smoke test
+    name: Integration (Redpanda + TimescaleDB + Redis + EMQX) and map smoke test
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
@@ -37,6 +37,7 @@ jobs:
       KAFKA_BROKERS: localhost:19092
       REDIS_URL: redis://localhost:6379
       SCHEMA_REGISTRY_URL: http://localhost:18081
+      MQTT_URL: mqtt://localhost:1883
       KAFKAJS_NO_PARTITIONER_WARNING: "1"
     steps:
       - uses: actions/checkout@v4
@@ -46,7 +47,7 @@ jobs:
           cache: npm
       - run: npm ci
       - name: Start dev stack
-        run: docker compose -f infra/compose/docker-compose.yml up -d --wait redpanda timescaledb redis
+        run: docker compose -f infra/compose/docker-compose.yml up -d --wait redpanda timescaledb redis emqx
       - run: npm run db:migrate
       - run: npm run kafka:topics
       - name: Register the telemetry schema (BACKWARD)
@@ -75,6 +76,14 @@ jobs:
           echo "an API or the map did not start"; tail -n 50 .tmp/e2e/*.log; exit 1
       - name: Map smoke test (headless Chromium)
         run: npm run test:e2e
+      - name: Simulated fleet over MQTT (1,000 vans reach the API and the map)
+        run: |
+          nohup npm run dev:mqtt-bridge > .tmp/e2e/mqtt-bridge.log 2>&1 &
+          sleep 5
+          FLEET_SIZE=1000 nohup npm run dev:fleet-sim > .tmp/e2e/fleet-sim.log 2>&1 &
+          FLEET_SIZE=1000 npm run fleet:check
+          # Stop the fleet so it doesn't load the benchmark below.
+          pkill -f "services/fleet-sim" || true
       # After the map test: the benchmark's 100K assets would otherwise warm into the
       # cache the map test reads.
       - name: Geospatial query benchmark (100K assets, 5 km p99 under 100 ms)

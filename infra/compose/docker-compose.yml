@@ -1,5 +1,6 @@
-# Ibn Majid dev stack: Redpanda (Kafka API), TimescaleDB with PostGIS and H3, and
-# Redis for the current-position cache and live-update fan-out.
+# Ibn Majid dev stack: Redpanda (Kafka API), TimescaleDB with PostGIS and H3,
+# Redis for the current-position cache and live-update fan-out, and EMQX, the MQTT
+# broker vehicles publish to (plan 06).
 # Bring it up with `make up`; the services run on the host (`make dev-*`).
 name: majid
 
@@ -60,6 +61,27 @@ services:
       interval: 5s
       timeout: 5s
       retries: 30
+
+  emqx:
+    # MQTT broker for the fleet: vehicles publish to fleet/<id>/telemetry and the
+    # bridge (services/mqtt-bridge) moves fixes to Kafka. Anonymous access in dev.
+    image: emqx/emqx:5.8.6
+    environment:
+      EMQX_NODE__NAME: emqx@127.0.0.1
+      # Queue about 20 s of a 1,000-van fleet for the bridge while it restarts,
+      # and give its session process the memory for that queue.
+      EMQX_MQTT__MAX_MQUEUE_LEN: "20000"
+      EMQX_FORCE_SHUTDOWN__MAX_HEAP_SIZE: 256MB
+      EMQX_DASHBOARD__DEFAULT_PASSWORD: majid-dev
+    ports:
+      - "${MAJID_MQTT_PORT:-1883}:1883"
+      - "${MAJID_EMQX_DASHBOARD_PORT:-18083}:18083"
+    healthcheck:
+      test: ["CMD", "/opt/emqx/bin/emqx", "ctl", "status"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 10s
 
   # Optional web UI for topics and messages: `make console` (http://localhost:8088).
   console:

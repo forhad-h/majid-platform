@@ -19,8 +19,8 @@ install: ## Install Node dependencies
 	npm ci
 
 .PHONY: up
-up: ## Start Redpanda, TimescaleDB and Redis, then migrate, create topics and register schemas
-	$(COMPOSE) up -d --wait redpanda timescaledb redis
+up: ## Start Redpanda, TimescaleDB, Redis and EMQX, then migrate, create topics and register schemas
+	$(COMPOSE) up -d --wait redpanda timescaledb redis emqx
 	$(MAKE) migrate topics schema
 
 .PHONY: down
@@ -46,6 +46,14 @@ topics: ## Create Kafka topics (idempotent)
 .PHONY: schema
 schema: ## Register the v2 telemetry schema (Protobuf, BACKWARD) on the schema registry
 	npm run schema:register
+
+.PHONY: dev-mqtt-bridge
+dev-mqtt-bridge: ## Bridge fleet/+/telemetry from EMQX to Kafka
+	npm run dev:mqtt-bridge
+
+.PHONY: dev-fleet-sim
+dev-fleet-sim: ## Drive 1,000 simulated vans around Zurich over MQTT (FLEET_SIZE to change)
+	npm run dev:fleet-sim
 
 .PHONY: dev-gateway
 dev-gateway: ## Run the ingestion gateway on :8080
