@@ -1,8 +1,22 @@
-import { Topics } from "@majid/contracts";
-import type { Consumer, Kafka, Producer } from "@majid/kafka";
+import { assetKey, Topics, type TelemetryEvent } from "@majid/contracts";
+import type { Consumer, Kafka, KafkaMessage, Producer } from "@majid/kafka";
 import { decodeBatch, type InvalidMessage } from "./decode.ts";
+import { SpanKind, SpanStatusCode, context, extractTraceContext, getTracer, lazyCounter, lazyHistogram } from "@majid/telemetry";
 import { writeIsolatingPoison } from "./poison.ts";
 import type { TelemetryRepository, WriteResult } from "./repository.ts";
+
+const tracer = getTracer("@majid/telemetry-writer");
+const writtenEvents = lazyCounter("@majid/telemetry-writer", "majid.writer.events", {
+  description: "Telemetry messages by result (inserted, duplicate, dead_lettered)",
+});
+const batchDuration = lazyHistogram("@majid/telemetry-writer", "majid.writer.batch.duration", {
+  description: "Time to decode, write and dead-letter one batch",
+  unit: "s",
+});
+const consumerLag = lazyHistogram("@majid/telemetry-writer", "majid.writer.consumer.lag", {
+  description: "Messages behind the partition's end when a batch is fetched",
+  unit: "{message}",
+});
 
 export interface WriterStats {
   batches: number;
@@ -52,10 +66,14 @@ export class TelemetryWriter {
       eachBatchAutoResolve: false,
       eachBatch: async ({ batch, resolveOffset, heartbeat, commitOffsetsIfNecessary, isRunning, isStale }) => {
         if (!isRunning() || isStale() || batch.messages.length === 0) return;
+        const started = Date.now();
+        const t0 = performance.now();
+        consumerLag.record(Number(batch.offsetLag()), { "messaging.kafka.partition": batch.partition });
         const { valid, validMessages, invalid } = decodeBatch(batch.messages);
         const { result, poison } = await writeIsolatingPoison(this.opts.repository, valid, validMessages);
         invalid.push(...poison);
         if (invalid.length > 0) await this.deadLetter(batch.topic, batch.partition, invalid);
+        this.traceStored(batch.partition, valid, validMessages, new Set(poison.map((p) => p.message)), started);
         resolveOffset(batch.lastOffset());
         await commitOffsetsIfNecessary();
         await heartbeat();
@@ -64,9 +82,53 @@ export class TelemetryWriter {
         this.stats.inserted += result.inserted;
         this.stats.duplicates += result.duplicates;
         this.stats.deadLettered += invalid.length;
+        batchDuration.record((performance.now() - t0) / 1000, { "messaging.kafka.partition": batch.partition });
+        writtenEvents.add(result.inserted, { result: "inserted" });
+        writtenEvents.add(result.duplicates, { result: "duplicate" });
+        writtenEvents.add(invalid.length, { result: "dead_lettered" });
         this.opts.onBatch?.({ ...result, deadLettered: invalid.length });
       },
     });
+  }
+
+  /**
+   * One span per traced message, under the producer's span from its headers, so a
+   * trace runs from the HTTP request to the stored row. Untraced messages cost nothing.
+   */
+  private traceStored(
+    partition: number,
+    events: TelemetryEvent[],
+    messages: KafkaMessage[],
+    poisoned: Set<KafkaMessage>,
+    startedMs: number,
+  ): void {
+    for (let i = 0; i < events.length; i++) {
+      const m = messages[i]!;
+      if (!m.headers?.traceparent) continue;
+      const parent = extractTraceContext(m.headers as Record<string, Buffer | string | undefined>, context.active());
+      const e = events[i]!;
+      const span = tracer.startSpan(
+        "telemetry.store",
+        {
+          kind: SpanKind.CONSUMER,
+          startTime: startedMs,
+          attributes: {
+            "messaging.system": "kafka",
+            "messaging.destination.name": Topics.TelemetryRaw,
+            "messaging.kafka.partition": partition,
+            "messaging.kafka.offset": Number(m.offset),
+            "majid.asset_key": assetKey(e),
+            "majid.event_id": e.event_id,
+            "majid.event_ts": e.ts,
+            "db.system.name": "postgresql",
+            "db.collection.name": "telemetry",
+          },
+        },
+        parent,
+      );
+      if (poisoned.has(m)) span.setStatus({ code: SpanStatusCode.ERROR, message: "rejected by the database, sent to the DLQ" });
+      span.end();
+    }
   }
 
   private async deadLetter(topic: string, partition: number, invalid: InvalidMessage[]): Promise<void> {

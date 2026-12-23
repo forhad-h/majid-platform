@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { SpanKind, SpanStatusCode, context, getTracer, instrumentFastify, lazyCounter, trace, traceHeaders } from "@majid/telemetry";
 import { parseSyncRequest, SyncRejected, type PgEdgeSync } from "@majid/edge-sync";
 import Fastify, { type FastifyInstance, type FastifyRequest, type FastifyServerOptions } from "fastify";
 import {
@@ -115,10 +116,16 @@ export function peerIdentity(socket: unknown): { cn: string; fingerprint: string
 // Kept short enough that `${key}#${index}` stays within the 200-character event_id limit.
 const IDEMPOTENCY_KEY = /^[\x21-\x7e]{1,128}$/;
 
+const tracer = getTracer("@majid/ingest-gateway");
+const eventsCounter = lazyCounter("@majid/ingest-gateway", "majid.gateway.events", {
+  description: "Telemetry events by outcome (accepted, rejected, unavailable)",
+});
+
 export function buildGateway(opts: GatewayOptions): FastifyInstance {
   const app = Fastify({ ...(opts.https ?? {}), logger: opts.logger ?? false, bodyLimit: 2 * 1024 * 1024 });
   const maxBatch = opts.maxBatch ?? 1000;
   const encode = opts.encode ?? encodeTelemetryMessage;
+  instrumentFastify(app, "@majid/ingest-gateway");
 
   app.get("/healthz", async () => ({ status: "ok" }));
   app.get("/readyz", async (_req, reply) => {
@@ -155,6 +162,7 @@ export function buildGateway(opts: GatewayOptions): FastifyInstance {
     // A retried request with the same key gets the same ids, so downstream dedup works too.
     const parsed = parseInput(body, maxBatch, (i) => (key ? `${key}#${i}` : randomUUID()), device ?? undefined);
     if (!parsed.ok) {
+      eventsCounter.add(1, { outcome: "rejected" });
       const status = parsed.status ?? 400;
       return { status, body: { error: status === 403 ? "forbidden" : "invalid_telemetry", detail: parsed.error } };
     }
@@ -164,20 +172,34 @@ export function buildGateway(opts: GatewayOptions): FastifyInstance {
       const bad = await badSignatures(events, device.public_key);
       if (typeof bad === "string") return { status: 500, body: { error: "device_key_invalid", detail: bad } };
       if (bad.length > 0) {
+        eventsCounter.add(events.length, { outcome: "rejected" });
         const where = events.length === 1 ? "signature" : bad.slice(0, 20).map((i) => `events.${i}.signature`).join(", ");
         return { status: 422, body: { error: "invalid_signature", detail: `${where}: does not verify with the device's key` } };
       }
     }
+    // The produce span's context rides in every message's headers, so the writer's
+    // spans join this request's trace.
+    const produce = tracer.startSpan(`${Topics.TelemetryRaw} publish`, {
+      kind: SpanKind.PRODUCER,
+      attributes: { "messaging.system": "kafka", "messaging.destination.name": Topics.TelemetryRaw, "messaging.batch.message_count": events.length },
+    });
+    const headers = traceHeaders(trace.setSpan(context.active(), produce));
     try {
       await opts.producer.send({
         topic: Topics.TelemetryRaw,
         acks: -1,
-        messages: events.map((e) => ({ key: assetKey(e), value: encode(e) })),
+        messages: events.map((e) => ({ key: assetKey(e), value: encode(e), headers })),
       });
     } catch (err) {
       app.log.error({ err }, "kafka produce failed");
+      produce.recordException(err as Error);
+      produce.setStatus({ code: SpanStatusCode.ERROR });
+      eventsCounter.add(events.length, { outcome: "unavailable" });
       return { status: 503, body: { error: "unavailable", detail: "telemetry backbone unavailable, retry later" } };
+    } finally {
+      produce.end();
     }
+    eventsCounter.add(events.length, { outcome: "accepted" });
     return { status: 202, body: { accepted: events.length, event_ids: events.map((e) => e.event_id) } };
   }
 

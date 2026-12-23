@@ -1,0 +1,39 @@
+# Plan 14: the shared telemetry stack (OpenTelemetry Collector + OpenObserve from
+# bayt-al-hikma, first built in al-Idrisi Plan 07), next to the dev stack.
+# `make obs-up` starts it; `make obs-smoke` checks telemetry reaches OpenObserve.
+#
+# Services send OTLP to http://localhost:4318 when OTEL_EXPORTER_OTLP_ENDPOINT is
+# set (see .env.example). OpenObserve's UI: http://localhost:5080, dev login
+# admin@majid.local / Majid-dev-2026!
+
+include:
+  - path: ../../node_modules/bayt-al-hikma/infra/observability/docker-compose.yml
+    env_file: observability.env
+
+# TimescaleDB, Redis and Redpanda keep `docker compose logs` (Docker's dual
+# logging) and also forward each line to the Collector, named after the tag.
+x-forward-logs: &forward-logs
+  driver: fluentd
+  options: &fluent
+    fluentd-address: 127.0.0.1:24224
+    fluentd-async: "true"
+
+services:
+  timescaledb:
+    logging:
+      <<: *forward-logs
+      options:
+        <<: *fluent
+        tag: majid-timescaledb
+  redis:
+    logging:
+      <<: *forward-logs
+      options:
+        <<: *fluent
+        tag: majid-redis
+  redpanda:
+    logging:
+      <<: *forward-logs
+      options:
+        <<: *fluent
+        tag: majid-redpanda

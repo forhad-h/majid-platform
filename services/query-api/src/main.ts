@@ -1,4 +1,5 @@
 import { createPool } from "@majid/db";
+import { startServiceTelemetry } from "@majid/telemetry";
 import { PgEdgeSync } from "@majid/edge-sync";
 import { DEFAULT_H3_RESOLUTION } from "@majid/contracts";
 import { createRedis, PositionCache } from "@majid/positions";
@@ -7,6 +8,9 @@ import { clickHouseFromEnv, dailySummary, hourlyActivity } from "@majid/analytic
 import { buildQueryApi } from "./app.ts";
 import { PgHistoryStore } from "./history.ts";
 import { PgLatestPositionStore, RedisLatestPositionStore, type LatestPositionStore } from "./store.ts";
+
+// First: spans and metrics (OTLP to the Collector when OTEL_EXPORTER_OTLP_ENDPOINT is set).
+const telemetry = startServiceTelemetry("majid-query-api");
 
 const port = Number(process.env.QUERY_API_PORT ?? 8090);
 const corsOrigins = (process.env.QUERY_API_CORS_ORIGINS ?? "")
@@ -47,6 +51,7 @@ async function shutdown() {
   await app.close();
   await pool.end();
   redis?.disconnect();
+  await telemetry.shutdown().catch(() => {});
   process.exit(0);
 }
 process.once("SIGINT", () => void shutdown());

@@ -28,8 +28,8 @@ Status key: ✅ done · 🔜 next · ⬜ planned
 | 11 | Edge agent: store-and-forward with signed telemetry | 3 | ✅ (Node; Rust later) |
 | 12 | CRDT sync and merge replay | 3 | ✅ |
 | 13 | Exactly-once: transactional outbox and DLQ replay | 4 | ✅ |
-| 14 | Observability: traces, metrics, dashboards | 5 | 🔜 |
-| 15 | Kubernetes and infrastructure as code | 4 | ⬜ |
+| 14 | Observability: traces, metrics, dashboards | 5 | ✅ (dashboards left) |
+| 15 | Kubernetes and infrastructure as code | 4 | 🔜 |
 | 16 | Multi-region active-active and failover | 4 | ⬜ |
 | 17 | Chaos scenarios | 4 | ⬜ |
 | 18 | Production polish: ADRs, guides, published reports | 5 | ⬜ |
@@ -296,6 +296,16 @@ metrics (throughput, lag, latency, errors), Grafana dashboards, Loki for logs. C
 reuse al-Idrisi's observability setup if it lands first.
 
 **Demo:** one trace from an HTTP request to the database row.
+
+**Delivered:** on the shared stack instead of a new one: the OpenTelemetry
+Collector and OpenObserve from al-Idrisi Plan 07, now shipped in bayt-al-hikma
+(`infra/observability/`, 0.11.0) and included by `make obs-up`, with the SDK
+helpers from `bayt-al-hikma/telemetry`. The gateway's request and Kafka publish
+spans travel in message headers to the writer's store span, so one trace runs
+from the HTTP request to the row; services report throughput, outcomes, batch
+time, consumer lag and request duration; TimescaleDB, Redis and Redpanda forward
+their logs. `npm run obs:smoke` checks all of it in OpenObserve. Saved dashboards
+and app logs are left. See [ADR 0013](../docs/adr/0013-observability.md).
 
 ## 15 · Kubernetes and infrastructure as code
 

@@ -56,6 +56,10 @@ jobs:
       - name: Create the ClickHouse analytics tables
         run: npm run analytics:migrate
       - run: npm run test:integration
+      - name: Shared telemetry stack (Collector + OpenObserve), one trace from request to row
+        run: |
+          make obs-up
+          npm run obs:smoke
       - name: Install Chromium for the map smoke test
         run: npx playwright install --with-deps chromium
       - name: Start the slice, position cache, APIs and map

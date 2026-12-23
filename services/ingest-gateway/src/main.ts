@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { startServiceTelemetry } from "@majid/telemetry";
 import { PgEdgeSync } from "@majid/edge-sync";
 import { createPool } from "@majid/db";
 import { createIdempotentProducer, createKafka, telemetryEncoderFromEnv } from "@majid/kafka";
@@ -8,6 +9,9 @@ import { loadConfig } from "./config.ts";
 import { PgDeviceRegistry } from "./devices.ts";
 import { MemoryIdempotencyStore, RedisIdempotencyStore, type IdempotencyStore } from "./idempotency.ts";
 import { RedisRateLimiter } from "./rate-limit.ts";
+
+// First: spans and metrics (OTLP to the Collector when OTEL_EXPORTER_OTLP_ENDPOINT is set).
+const telemetry = startServiceTelemetry("majid-ingest-gateway");
 
 const config = loadConfig();
 const { encode } = await telemetryEncoderFromEnv();
@@ -63,6 +67,7 @@ async function shutdown() {
   await producer.disconnect();
   redis?.disconnect();
   await pool?.end();
+  await telemetry.shutdown().catch(() => {});
   process.exit(0);
 }
 process.once("SIGINT", () => void shutdown());
