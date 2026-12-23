@@ -1,0 +1,15 @@
+{
+  "name": "@majid/edge-sync",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./doc": "./src/doc.ts"
+  },
+  "dependencies": {
+    "@automerge/automerge": "3.6.0",
+    "@majid/db": "0.1.0",
+    "bayt-al-hikma": "https://github.com/forhad-h/bayt-al-hikma/releases/download/v0.10.0/bayt-al-hikma-0.10.0.tgz"
+  }
+}

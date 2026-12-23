@@ -1,4 +1,5 @@
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest, type FastifyServerOptions } from "fastify";
+import { parseSyncRequest, SyncRejected, type PgEdgeSync } from "@majid/edge-sync";
 import { z } from "zod";
 import { cellToChildren } from "bayt-al-hikma/h3";
 import { safeParseBBox } from "bayt-al-hikma/geo";
@@ -16,6 +17,8 @@ export interface QueryApiOptions {
   analytics?: AnalyticsStore;
   /** Geofences and alerts (plan 09); without it those endpoints answer 503. */
   geofences?: GeofenceStore;
+  /** Edge asset state (plan 12); without it the `/v1/assets/:key/state` endpoints answer 503. */
+  assetState?: Pick<PgEdgeSync, "state" | "sync">;
   /** TimescaleDB history; without it the history endpoints answer 503. */
   history?: HistoryStore;
   /** Resolution of `telemetry.h3_cell` (H3_RESOLUTION), for H3 history queries. */
@@ -316,6 +319,33 @@ export function buildQueryApi(opts: QueryApiOptions): FastifyInstance {
 
   registerGeofenceRoutes(app, opts.geofences);
   registerAnalyticsRoutes(app, opts.analytics);
+
+  // The asset's merged edge state: what its edges last synced, with any conflicting writes.
+  app.get<{ Params: { key: string } }>("/v1/assets/:key/state", async (req, reply) => {
+    if (!opts.assetState) return reply.code(503).send({ error: "unavailable", detail: "asset state is not configured" });
+    const state = await opts.assetState.state(req.params.key);
+    if (!state) return reply.code(404).send({ error: "not_found", detail: `no synced state for ${req.params.key}` });
+    return state;
+  });
+
+  // The dispatch console is an edge too: it can edit an asset's state offline and sync
+  // the same way a vehicle does (the vehicle's own agent syncs through the gateway).
+  const ASSET_KEY = /^[a-z0-9-]{1,32}:[\x21-\x7e]{1,128}$/;
+  const CONSOLE_ID = /^[A-Za-z0-9._-]{1,64}$/;
+  app.post<{ Params: { key: string } }>("/v1/assets/:key/state/sync", async (req, reply) => {
+    if (!opts.assetState) return reply.code(503).send({ error: "unavailable", detail: "asset state is not configured" });
+    if (!ASSET_KEY.test(req.params.key)) return reply.code(400).send({ error: "invalid_asset", detail: "asset key is source:external_id" });
+    const parsed = parseSyncRequest(req.body);
+    if (typeof parsed === "string") return reply.code(400).send({ error: "invalid_sync", detail: parsed });
+    const rawConsole = req.headers["x-console-id"];
+    const consoleId = typeof rawConsole === "string" && CONSOLE_ID.test(rawConsole) ? rawConsole : "default";
+    try {
+      return await opts.assetState.sync(req.params.key, `console:${consoleId}`, parsed);
+    } catch (e) {
+      if (e instanceof SyncRejected) return reply.code(422).send({ error: "invalid_changes", detail: e.message });
+      throw e;
+    }
+  });
 
   return app;
 }

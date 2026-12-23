@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { PgEdgeSync } from "@majid/edge-sync";
 import { createPool } from "@majid/db";
 import { createIdempotentProducer, createKafka, telemetryEncoderFromEnv } from "@majid/kafka";
 import { createRedis } from "@majid/positions";
@@ -23,7 +24,9 @@ const idempotency: IdempotencyStore =
   config.idempotency === "redis" && redis
     ? new RedisIdempotencyStore(redis, config.idempotencyTtlSeconds * 1000)
     : new MemoryIdempotencyStore(config.idempotencyTtlSeconds * 1000);
-const pool = config.tls ? createPool(undefined, 4) : null;
+// The database holds the device registry (mTLS) and edge asset state (EDGE_SYNC, on by default).
+const edgeSyncOn = process.env.EDGE_SYNC !== "off";
+const pool = config.tls || edgeSyncOn ? createPool(undefined, 4) : null;
 
 const app = buildGateway({
   producer,
@@ -33,6 +36,7 @@ const app = buildGateway({
   logger: { level: process.env.LOG_LEVEL ?? "info" },
   rateLimiter: redis && config.rateLimitRps > 0 ? new RedisRateLimiter(redis) : undefined,
   rateLimitRps: config.rateLimitRps,
+  edgeSync: pool && edgeSyncOn ? new PgEdgeSync(pool) : undefined,
   // mTLS: only clients with a certificate from the device CA get past the handshake,
   // and only registered, active devices get past the gateway.
   ...(config.tls && pool

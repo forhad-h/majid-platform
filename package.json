@@ -35,6 +35,7 @@
     "dev:analytics-sink": "tsx services/analytics-sink/src/main.ts",
     "dev:outbox-relay": "tsx services/outbox-relay/src/main.ts",
     "dlq": "tsx services/telemetry-writer/src/cli/dlq.ts",
+    "edge-replay": "tsx packages/edge-sync/src/cli/replay.ts",
     "fleet:check": "tsx tests/e2e/fleet-check.ts",
     "geofence:check": "tsx tests/e2e/geofence-check.ts",
     "dev:web": "npm run dev -w web",
@@ -53,6 +54,6 @@
     "vitest": "^5.1.2"
   },
   "dependencies": {
-    "bayt-al-hikma": "https://github.com/forhad-h/bayt-al-hikma/releases/download/v0.8.0/bayt-al-hikma-0.8.0.tgz"
+    "bayt-al-hikma": "https://github.com/forhad-h/bayt-al-hikma/releases/download/v0.10.0/bayt-al-hikma-0.10.0.tgz"
   }
 }
