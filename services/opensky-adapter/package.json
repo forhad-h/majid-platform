@@ -6,7 +6,7 @@
   "dependencies": {
     "@majid/contracts": "0.1.0",
     "@majid/kafka": "0.1.0",
-    "bayt-al-hikma": "https://github.com/forhad-h/bayt-al-hikma/releases/download/v0.7.0/bayt-al-hikma-0.7.0.tgz",
+    "bayt-al-hikma": "https://github.com/forhad-h/bayt-al-hikma/releases/download/v0.8.0/bayt-al-hikma-0.8.0.tgz",
     "pino": "^10.0.0"
   }
 }

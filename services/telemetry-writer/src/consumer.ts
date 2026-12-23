@@ -1,6 +1,7 @@
 import { Topics } from "@majid/contracts";
 import type { Consumer, Kafka, Producer } from "@majid/kafka";
 import { decodeBatch, type InvalidMessage } from "./decode.ts";
+import { writeIsolatingPoison } from "./poison.ts";
 import type { TelemetryRepository, WriteResult } from "./repository.ts";
 
 export interface WriterStats {
@@ -26,6 +27,11 @@ export interface TelemetryWriterOptions {
  * Delivery: offsets are committed only after the batch is in the database (and bad
  * messages are on the DLQ), so a crash means redelivery, never loss. Redelivery is
  * harmless because telemetry is unique on (asset_id, ts).
+ *
+ * Poison: a message the database rejects for a reason a retry won't fix goes to the
+ * DLQ with a `db:` error (the rest of its batch is still written), so one bad row
+ * can't stall a partition. Connection errors still fail the batch for a retry.
+ * `npm run dlq -- list|replay` reads the DLQ and sends fixed messages back.
  */
 export class TelemetryWriter {
   readonly stats: WriterStats = { batches: 0, received: 0, inserted: 0, duplicates: 0, deadLettered: 0 };
@@ -46,9 +52,10 @@ export class TelemetryWriter {
       eachBatchAutoResolve: false,
       eachBatch: async ({ batch, resolveOffset, heartbeat, commitOffsetsIfNecessary, isRunning, isStale }) => {
         if (!isRunning() || isStale() || batch.messages.length === 0) return;
-        const { valid, invalid } = decodeBatch(batch.messages);
+        const { valid, validMessages, invalid } = decodeBatch(batch.messages);
+        const { result, poison } = await writeIsolatingPoison(this.opts.repository, valid, validMessages);
+        invalid.push(...poison);
         if (invalid.length > 0) await this.deadLetter(batch.topic, batch.partition, invalid);
-        const result = await this.opts.repository.write(valid);
         resolveOffset(batch.lastOffset());
         await commitOffsetsIfNecessary();
         await heartbeat();

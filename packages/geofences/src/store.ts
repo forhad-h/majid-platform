@@ -1,7 +1,8 @@
 import { cellToBigInt, type H3Cell } from "bayt-al-hikma/h3";
 import { coveringFor, type IndexedGeofence } from "bayt-al-hikma/geofence";
 import type { GeoJsonPolygon } from "bayt-al-hikma/geo";
-import type { Pool } from "@majid/db";
+import { Topics } from "@majid/contracts";
+import { enqueueOutbox, stateChange, withTransaction, type Pool, type Queryable } from "@majid/db";
 import { DEFAULT_RULES, type AlertEvent, type GeofenceRules } from "./alerts.ts";
 
 export interface Geofence {
@@ -122,6 +123,10 @@ function toAlert(r: AlertRow): StoredAlert {
   };
 }
 
+function geofenceChange(type: string, g: Geofence) {
+  return stateChange(Topics.StateChanges, type, `geofence:${g.id}`, g);
+}
+
 export class PgGeofenceStore implements GeofenceStore {
   constructor(private readonly pool: Pool) {}
 
@@ -142,7 +147,10 @@ export class PgGeofenceStore implements GeofenceStore {
       const g = toGeofence(row);
       const covering =
         row.covering_resolution !== null && row.covering_cells.length > 0
-          ? { resolution: row.covering_resolution, cells: row.covering_cells.map(hexCell) }
+          ? {
+              resolution: row.covering_resolution,
+              cells: row.covering_cells.map(hexCell),
+            }
           : coveringFor(g.polygon);
       geofences.push({ id: g.id, polygon: g.polygon, covering });
       names.set(g.id, g.name);
@@ -159,64 +167,83 @@ export class PgGeofenceStore implements GeofenceStore {
     return r.rows[0]!.v;
   }
 
-  async get(id: string): Promise<Geofence | null> {
+  async get(id: string, db: Queryable = this.pool, forUpdate = false): Promise<Geofence | null> {
     if (!UUID.test(id)) return null;
-    const r = await this.pool.query<Row>(`SELECT ${COLUMNS} FROM geofences WHERE id = $1`, [id]);
+    const r = await db.query<Row>(`SELECT ${COLUMNS} FROM geofences WHERE id = $1${forUpdate ? " FOR UPDATE" : ""}`, [id]);
     return r.rows[0] ? toGeofence(r.rows[0]) : null;
   }
 
+  /** Each change also writes a `state.changes` event to the outbox, in the same transaction. */
   async create(g: NewGeofence): Promise<Geofence> {
     const covering = coveringFor(g.polygon);
-    const r = await this.pool.query<Row>(
-      `INSERT INTO geofences (name, description, geom, rules, active, covering_resolution, covering_cells)
+    return withTransaction(this.pool, async (client) => {
+      const r = await client.query<Row>(
+        `INSERT INTO geofences (name, description, geom, rules, active, covering_resolution, covering_cells)
        VALUES ($1, $2, ST_SetSRID(ST_GeomFromGeoJSON($3), 4326), $4, $5, $6, $7::bigint[])
        RETURNING ${COLUMNS}`,
-      [
-        g.name,
-        g.description ?? null,
-        JSON.stringify(g.polygon),
-        JSON.stringify({ ...DEFAULT_RULES, ...g.rules }),
-        g.active ?? true,
-        covering.resolution,
-        covering.cells.map((c) => cellToBigInt(c).toString()),
-      ],
-    );
-    return toGeofence(r.rows[0]!);
+        [
+          g.name,
+          g.description ?? null,
+          JSON.stringify(g.polygon),
+          JSON.stringify({ ...DEFAULT_RULES, ...g.rules }),
+          g.active ?? true,
+          covering.resolution,
+          covering.cells.map((c) => cellToBigInt(c).toString()),
+        ],
+      );
+      const created = toGeofence(r.rows[0]!);
+      await enqueueOutbox(client, [geofenceChange("geofence.created", created)]);
+      return created;
+    });
   }
 
   async update(id: string, patch: GeofencePatch): Promise<Geofence | null> {
-    const current = await this.get(id);
-    if (!current) return null;
-    const polygon = patch.polygon ?? current.polygon;
-    const covering = patch.polygon ? coveringFor(polygon) : null;
-    const r = await this.pool.query<Row>(
-      `UPDATE geofences SET
+    if (!UUID.test(id)) return null;
+    return withTransaction(this.pool, async (client) => {
+      const current = await this.get(id, client, true);
+      if (!current) return null;
+      const polygon = patch.polygon ?? current.polygon;
+      const covering = patch.polygon ? coveringFor(polygon) : null;
+      const r = await client.query<Row>(
+        `UPDATE geofences SET
          name = $2, description = $3, rules = $4, active = $5,
          geom = CASE WHEN $6::text IS NULL THEN geom ELSE ST_SetSRID(ST_GeomFromGeoJSON($6), 4326) END,
          covering_resolution = COALESCE($7, covering_resolution),
          covering_cells = COALESCE($8::bigint[], covering_cells),
          updated_at = NOW()
        WHERE id = $1 RETURNING ${COLUMNS}`,
-      [
-        id,
-        patch.name ?? current.name,
-        patch.description !== undefined ? patch.description : current.description,
-        JSON.stringify({ ...current.rules, ...patch.rules }),
-        patch.active ?? current.active,
-        patch.polygon ? JSON.stringify(polygon) : null,
-        covering?.resolution ?? null,
-        covering ? covering.cells.map((c) => cellToBigInt(c).toString()) : null,
-      ],
-    );
-    return r.rows[0] ? toGeofence(r.rows[0]) : null;
+        [
+          id,
+          patch.name ?? current.name,
+          patch.description !== undefined ? patch.description : current.description,
+          JSON.stringify({ ...current.rules, ...patch.rules }),
+          patch.active ?? current.active,
+          patch.polygon ? JSON.stringify(polygon) : null,
+          covering?.resolution ?? null,
+          covering ? covering.cells.map((c) => cellToBigInt(c).toString()) : null,
+        ],
+      );
+      if (!r.rows[0]) return null;
+      const updated = toGeofence(r.rows[0]);
+      await enqueueOutbox(client, [geofenceChange("geofence.updated", updated)]);
+      return updated;
+    });
   }
 
   async delete(id: string): Promise<boolean> {
     if (!UUID.test(id)) return false;
-    // Alerts keep their history; the geofence link is cleared.
-    await this.pool.query("UPDATE alerts SET geofence_id = NULL WHERE geofence_id = $1", [id]);
-    const r = await this.pool.query("DELETE FROM geofences WHERE id = $1", [id]);
-    return (r.rowCount ?? 0) > 0;
+    return withTransaction(this.pool, async (client) => {
+      // Alerts keep their history; the geofence link is cleared.
+      await client.query("UPDATE alerts SET geofence_id = NULL WHERE geofence_id = $1", [id]);
+      const r = await client.query("DELETE FROM geofences WHERE id = $1", [id]);
+      if ((r.rowCount ?? 0) === 0) return false;
+      await enqueueOutbox(client, [
+        stateChange(Topics.StateChanges, "geofence.deleted", `geofence:${id}`, {
+          id,
+        }),
+      ]);
+      return true;
+    });
   }
 
   /** Writes alerts once each (a redelivered fix raises the same alert id again). */
@@ -242,7 +269,13 @@ export class PgGeofenceStore implements GeofenceStore {
         alerts.map((a) => a.event_ts),
         alerts.map((a) => a.lat),
         alerts.map((a) => a.lon),
-        alerts.map((a) => JSON.stringify({ ...a.context, alert_id: a.alert_id, geofence_name: a.geofence_name })),
+        alerts.map((a) =>
+          JSON.stringify({
+            ...a.context,
+            alert_id: a.alert_id,
+            geofence_name: a.geofence_name,
+          }),
+        ),
       ],
     );
     return r.rowCount ?? 0;

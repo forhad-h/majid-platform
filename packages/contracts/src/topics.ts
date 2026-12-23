@@ -9,13 +9,25 @@ export const Topics = {
   TelemetryDlq: "telemetry.dlq",
   /** Rule firings (geofence, anomaly). Produced by later plans. */
   Alerts: "alerts",
+  /** Geofence and device changes, written through the outbox exactly once. Keyed by entity. */
+  StateChanges: "state.changes",
+  /** The outbox relay's commit markers (compacted, one partition). */
+  OutboxRelayState: "outbox.relay-state",
 } as const;
 
 export type TopicName = (typeof Topics)[keyof typeof Topics];
 
 /** Dev-stack topic layout. Production sizing lives with the load-test plan. */
-export const DevTopicConfig: Record<TopicName, { numPartitions: number }> = {
+export interface TopicSettings {
+  numPartitions: number;
+  /** Topic-level settings, such as `cleanup.policy`. */
+  config?: Record<string, string>;
+}
+
+export const DevTopicConfig: Record<TopicName, TopicSettings> = {
   [Topics.TelemetryRaw]: { numPartitions: 12 },
   [Topics.TelemetryDlq]: { numPartitions: 3 },
   [Topics.Alerts]: { numPartitions: 3 },
+  [Topics.StateChanges]: { numPartitions: 3 },
+  [Topics.OutboxRelayState]: { numPartitions: 1, config: { "cleanup.policy": "compact" } },
 };

@@ -1,5 +1,5 @@
 import { Kafka, logLevel, type KafkaConfig, type Producer } from "kafkajs";
-import { DevTopicConfig, type TopicName } from "@majid/contracts";
+import { DevTopicConfig, type TopicName, type TopicSettings } from "@majid/contracts";
 
 export * from "kafkajs";
 
@@ -31,7 +31,7 @@ export function createIdempotentProducer(kafka: Kafka): Producer {
 /** Create the dev topics if they are missing. Safe to run repeatedly. */
 export async function ensureTopics(
   kafka: Kafka,
-  topics: Partial<Record<TopicName, { numPartitions: number }>> = DevTopicConfig,
+  topics: Partial<Record<TopicName, TopicSettings>> = DevTopicConfig,
   replicationFactor = 1,
 ): Promise<string[]> {
   const admin = kafka.admin();
@@ -46,6 +46,7 @@ export async function ensureTopics(
           topic,
           numPartitions: cfg!.numPartitions,
           replicationFactor,
+          configEntries: Object.entries(cfg!.config ?? {}).map(([name, value]) => ({ name, value })),
         })),
       });
     }

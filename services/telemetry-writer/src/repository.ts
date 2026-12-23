@@ -29,6 +29,10 @@ export class AssetCache {
     this.map.set(key, value);
   }
 
+  delete(key: string): void {
+    this.map.delete(key);
+  }
+
   get size(): number {
     return this.map.size;
   }
@@ -95,21 +99,24 @@ export class TelemetryRepository {
   async write(events: TelemetryEvent[]): Promise<WriteResult> {
     if (events.length === 0) return { received: 0, inserted: 0, duplicates: 0, assetsUpserted: 0 };
     const client = await this.pool.connect();
+    const cachedHere: string[] = [];
     try {
       await client.query("BEGIN");
-      const assetsUpserted = await this.resolveAssets(client, events);
+      const assetsUpserted = await this.resolveAssets(client, events, cachedHere);
       const inserted = await this.insertTelemetry(client, events);
       await client.query("COMMIT");
       return { received: events.length, inserted, duplicates: events.length - inserted, assetsUpserted };
     } catch (e) {
       await client.query("ROLLBACK").catch(() => {});
+      // Asset ids learned in a rolled-back transaction may not exist: forget them.
+      for (const key of cachedHere) this.cache.delete(key);
       throw e;
     } finally {
       client.release();
     }
   }
 
-  private async resolveAssets(client: PoolClient, events: TelemetryEvent[]): Promise<number> {
+  private async resolveAssets(client: PoolClient, events: TelemetryEvent[], cachedHere: string[]): Promise<number> {
     const pending = assetsToUpsert(events, this.cache);
     if (pending.length > 0) {
       const r = await client.query<{ id: string; source: string; external_id: string; callsign: string | null }>(
@@ -122,7 +129,10 @@ export class TelemetryRepository {
           pending.map((e) => JSON.stringify(e.asset_metadata ?? {})),
         ],
       );
-      for (const row of r.rows) this.cache.set(assetKey(row), { id: row.id, callsign: row.callsign });
+      for (const row of r.rows) {
+        this.cache.set(assetKey(row), { id: row.id, callsign: row.callsign });
+        cachedHere.push(assetKey(row));
+      }
     }
     // An entry can fall out of the bounded cache mid-batch; look those up.
     const missing = [...new Set(events.map(assetKey))].filter((k) => !this.cache.get(k));
