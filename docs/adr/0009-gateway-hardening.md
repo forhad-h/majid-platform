@@ -1,0 +1,47 @@
+# ADR 0009: Gateway hardening: device certificates, shared idempotency, rate limits
+
+Date: 2026-12-23 · Status: accepted
+
+## Context
+
+Plan 10: the HTTP gateway accepted anyone's telemetry for any asset, its idempotency
+cache lived in one process, and nothing limited a noisy client. The plan asks for
+mTLS with per-device certificates, a device registry, Redis-backed idempotency so any
+replica answers a retry, and rate limits.
+
+## Decisions
+
+1. **mTLS at the gateway itself.** With `GATEWAY_TLS=mtls` the gateway serves HTTPS,
+   requires a client certificate and rejects any not signed by the device CA during
+   the handshake, before a request exists. Terminating TLS in the gateway (not a
+   proxy in front) keeps the certificate's identity in the request without trusting
+   a forwarded header. Plain HTTP stays the default for development and load tests.
+2. **A device registry in Postgres.** `devices` maps a certificate's common name to
+   the source, external id and asset type it reports as. The gateway files every fix
+   under that identity and refuses a fix that names another asset (403), the same
+   rule the MQTT bridge applies to topics (ADR 0006). A device can be revoked, can
+   be pinned to one certificate by its SHA-256 fingerprint, and can have its own rate.
+   Lookups are cached for 30 s, so a revoke takes effect within 30 s.
+3. **Idempotency in Redis with an atomic claim.** `SET key NX PX` claims an
+   Idempotency-Key for one request; others with the same key and body wait for its
+   answer (up to 10 s, then 409) or replay it, on any replica. A claim expires after
+   30 s, so a replica that dies mid-request doesn't block the key; a 5xx answer
+   releases the key, so the client's retry runs again; answers are kept 24 h. With
+   devices, keys are per device, so two devices can't collide or read each other's
+   answers.
+4. **Rate limits per device, shared.** A fixed one-second window per device in Redis
+   (`INCR` with a short expiry), 50 requests a second by default and per device from
+   the registry, answering 429 with `Retry-After`. Without mTLS there is no device to
+   count, and all load-test clients share one address, so limits are off unless
+   `GATEWAY_RATE_LIMIT_RPS` is set.
+5. **A dev PKI script.** `scripts/dev-pki.sh` makes a P-256 device CA, a gateway
+   certificate for localhost and device certificates with OpenSSL. Production would
+   issue device certificates from a real CA (and short-lived ones from a device
+   enrolment service); the gateway only needs the CA certificate.
+
+## Consequences
+
+- MQTT devices are not covered yet: EMQX needs the same CA, `peer_cert_as_username`
+  and topic ACLs (`fleet/${username}/telemetry`), a follow-up to this plan.
+- Revocation is by registry status, not CRLs or OCSP; a stolen certificate is
+  stopped by revoking the device (or by the pin, once the device gets a new one).

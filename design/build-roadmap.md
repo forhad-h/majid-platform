@@ -24,8 +24,8 @@ Status key: ✅ done · 🔜 next · ⬜ planned
 | 07 | Load test to 100K events/sec | 1 | ✅ (60K/s on one 4-CPU host) |
 | 08 | Retention, compression and analytics store | 2 | ✅ (archive to MinIO left) |
 | 09 | Geofences and real-time alerts | 2 | ✅ |
-| 10 | Gateway hardening: mTLS, device identity, shared idempotency | 1 | 🔜 |
-| 11 | Edge agent: store-and-forward with signed telemetry | 3 | ⬜ |
+| 10 | Gateway hardening: mTLS, device identity, shared idempotency | 1 | ✅ (MQTT side left) |
+| 11 | Edge agent: store-and-forward with signed telemetry | 3 | 🔜 |
 | 12 | CRDT sync and merge replay | 3 | ⬜ |
 | 13 | Exactly-once: transactional outbox and DLQ replay | 4 | ⬜ |
 | 14 | Observability: traces, metrics, dashboards | 5 | ⬜ |
@@ -211,13 +211,24 @@ tool and a recent-alerts panel. CI draws a geofence in the browser and waits for
 simulated vans' enter alerts on the map (`npm run geofence:check`, `geofence.png`).
 See [ADR 0007](../docs/adr/0007-geofences-and-alerts.md). Plan 08 comes next.
 
-## 10 · Gateway hardening
+## 10 · Gateway hardening ✅
 
 **Builds:** mTLS at the gateway with per-device certificates, a device registry,
 Redis-backed idempotency so any replica answers a retry, request rate limits.
 
 **Demo:** a device without a valid certificate is refused; a retry to a different
 replica gets the original answer.
+
+**Delivered:** `GATEWAY_TLS=mtls` serves HTTPS that requires a client certificate from
+the device CA (`scripts/dev-pki.sh`, `make pki`); a `devices` table (`npm run
+devices -- add|revoke|list`) maps a certificate's common name to the asset it may
+report for, with an optional fingerprint pin and its own rate; fixes are filed under
+the device's registered identity and a fix for another asset is refused. Idempotency
+moved to Redis with an atomic claim, so a retry to any replica gets the first answer
+(or waits for it); requests per second are limited per device across replicas. An
+integration test runs two replicas and covers each case. Device identity for MQTT
+(EMQX certificates and topic ACLs) is still to do. See
+[ADR 0009](../docs/adr/0009-gateway-hardening.md).
 
 ## 11 · Edge agent: store-and-forward with signed telemetry
 

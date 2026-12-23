@@ -67,6 +67,15 @@ dev-alert-engine: ## Evaluate telemetry against geofences and the sudden-stop ru
 dev-analytics-sink: ## Copy telemetry.raw into ClickHouse for analytics
 	npm run dev:analytics-sink
 
+.PHONY: pki
+pki: ## Create a dev device CA, a gateway certificate and a certificate for van-0001 in .tmp/pki
+	scripts/dev-pki.sh init
+	scripts/dev-pki.sh device van-0001
+
+.PHONY: dev-gateway-mtls
+dev-gateway-mtls: ## Run the gateway with mTLS on :8080 (make pki and register devices first: npm run devices -- add van-0001)
+	GATEWAY_TLS=mtls npm run dev:gateway
+
 .PHONY: dev-gateway
 dev-gateway: ## Run the ingestion gateway on :8080
 	npm run dev:gateway

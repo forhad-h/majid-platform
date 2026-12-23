@@ -1,10 +1,14 @@
+import { readFileSync } from "node:fs";
+import { createPool } from "@majid/db";
 import { createIdempotentProducer, createKafka, telemetryEncoderFromEnv } from "@majid/kafka";
+import { createRedis } from "@majid/positions";
 import { buildGateway } from "./app.ts";
-import { MemoryIdempotencyStore } from "./idempotency.ts";
+import { loadConfig } from "./config.ts";
+import { PgDeviceRegistry } from "./devices.ts";
+import { MemoryIdempotencyStore, RedisIdempotencyStore, type IdempotencyStore } from "./idempotency.ts";
+import { RedisRateLimiter } from "./rate-limit.ts";
 
-const port = Number(process.env.GATEWAY_PORT ?? 8080);
-const ttlSeconds = Number(process.env.GATEWAY_IDEMPOTENCY_TTL_SECONDS ?? 86_400);
-
+const config = loadConfig();
 const { encode } = await telemetryEncoderFromEnv();
 const producer = createIdempotentProducer(createKafka("ingest-gateway"));
 let connected = false;
@@ -12,18 +16,49 @@ producer.on(producer.events.CONNECT, () => (connected = true));
 producer.on(producer.events.DISCONNECT, () => (connected = false));
 await producer.connect();
 
+// Redis (default) lets any replica answer a retry and holds rate limits per device
+// across replicas; memory is for a single gateway without Redis.
+const redis = config.idempotency === "redis" || config.rateLimitRps > 0 ? createRedis() : null;
+const idempotency: IdempotencyStore =
+  config.idempotency === "redis" && redis
+    ? new RedisIdempotencyStore(redis, config.idempotencyTtlSeconds * 1000)
+    : new MemoryIdempotencyStore(config.idempotencyTtlSeconds * 1000);
+const pool = config.tls ? createPool(undefined, 4) : null;
+
 const app = buildGateway({
   producer,
   encode,
-  idempotency: new MemoryIdempotencyStore(ttlSeconds * 1000),
+  idempotency,
   isReady: () => connected,
   logger: { level: process.env.LOG_LEVEL ?? "info" },
+  rateLimiter: redis && config.rateLimitRps > 0 ? new RedisRateLimiter(redis) : undefined,
+  rateLimitRps: config.rateLimitRps,
+  // mTLS: only clients with a certificate from the device CA get past the handshake,
+  // and only registered, active devices get past the gateway.
+  ...(config.tls && pool
+    ? {
+        devices: new PgDeviceRegistry(pool),
+        https: {
+          https: {
+            key: readFileSync(config.tls.keyFile),
+            cert: readFileSync(config.tls.certFile),
+            ca: readFileSync(config.tls.caFile),
+            requestCert: true,
+            rejectUnauthorized: true,
+            minVersion: "TLSv1.2",
+          },
+        },
+      }
+    : {}),
 });
-await app.listen({ host: "0.0.0.0", port });
+await app.listen({ host: "0.0.0.0", port: config.port });
+app.log.info({ tls: config.tls ? "mtls" : "off", idempotency: config.idempotency, rateLimitRps: config.rateLimitRps }, "gateway up");
 
 async function shutdown() {
   await app.close();
   await producer.disconnect();
+  redis?.disconnect();
+  await pool?.end();
   process.exit(0);
 }
 process.once("SIGINT", () => void shutdown());
