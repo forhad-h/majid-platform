@@ -8,6 +8,8 @@ export interface Device {
   status: "active" | "revoked";
   cert_fingerprint: string | null;
   rate_limit_rps: number | null;
+  /** Ed25519 public key (raw, base64): when set, every fix must carry its signature. */
+  public_key?: string | null;
 }
 
 export interface DeviceRegistry {
@@ -28,7 +30,7 @@ export class PgDeviceRegistry implements DeviceRegistry {
     const hit = this.cache.get(deviceId);
     if (hit && hit.until > this.now()) return hit.device;
     const r = await this.pool.query<Device>(
-      `SELECT device_id, source, external_id, asset_type, status, cert_fingerprint, rate_limit_rps
+      `SELECT device_id, source, external_id, asset_type, status, cert_fingerprint, rate_limit_rps, public_key
        FROM devices WHERE device_id = $1`,
       [deviceId],
     );
@@ -40,13 +42,13 @@ export class PgDeviceRegistry implements DeviceRegistry {
 
   async upsert(d: Omit<Device, "status"> & { status?: Device["status"] }): Promise<Device> {
     const r = await this.pool.query<Device>(
-      `INSERT INTO devices (device_id, source, external_id, asset_type, status, cert_fingerprint, rate_limit_rps)
-       VALUES ($1, $2, $3, $4, $5, $6, $7)
+      `INSERT INTO devices (device_id, source, external_id, asset_type, status, cert_fingerprint, rate_limit_rps, public_key)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
        ON CONFLICT (device_id) DO UPDATE SET source = EXCLUDED.source, external_id = EXCLUDED.external_id,
          asset_type = EXCLUDED.asset_type, status = EXCLUDED.status, cert_fingerprint = EXCLUDED.cert_fingerprint,
-         rate_limit_rps = EXCLUDED.rate_limit_rps, updated_at = NOW()
-       RETURNING device_id, source, external_id, asset_type, status, cert_fingerprint, rate_limit_rps`,
-      [d.device_id, d.source, d.external_id, d.asset_type, d.status ?? "active", d.cert_fingerprint, d.rate_limit_rps],
+         rate_limit_rps = EXCLUDED.rate_limit_rps, public_key = EXCLUDED.public_key, updated_at = NOW()
+       RETURNING device_id, source, external_id, asset_type, status, cert_fingerprint, rate_limit_rps, public_key`,
+      [d.device_id, d.source, d.external_id, d.asset_type, d.status ?? "active", d.cert_fingerprint, d.rate_limit_rps, d.public_key ?? null],
     );
     this.cache.delete(d.device_id);
     return r.rows[0]!;
@@ -61,7 +63,7 @@ export class PgDeviceRegistry implements DeviceRegistry {
   async list(): Promise<Device[]> {
     return (
       await this.pool.query<Device>(
-        "SELECT device_id, source, external_id, asset_type, status, cert_fingerprint, rate_limit_rps FROM devices ORDER BY device_id",
+        "SELECT device_id, source, external_id, asset_type, status, cert_fingerprint, rate_limit_rps, public_key FROM devices ORDER BY device_id",
       )
     ).rows;
   }

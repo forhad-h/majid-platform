@@ -2,10 +2,13 @@
 # Development PKI for the mTLS gateway (plan 10). Not for production.
 #
 #   scripts/dev-pki.sh init [dir]              device CA + gateway certificate for localhost
-#   scripts/dev-pki.sh device <id> [dir]       a device certificate (CN = <id>) signed by the CA
+#   scripts/dev-pki.sh device <id> [dir]       a device certificate (CN = <id>) signed by the CA,
+#                                              and an Ed25519 signing key for its fixes (plan 11)
 #
 # Files go to .tmp/pki by default: device-ca.{key,crt}, gateway.{key,crt},
-# devices/<id>.{key,crt}. Register the device with `npm run devices -- add <id>`.
+# devices/<id>.{key,crt}, and devices/<id>.ed25519 (PKCS #8, base64) with
+# devices/<id>.ed25519.pub (raw public key, base64). Register the device with
+# `npm run devices -- add <id> --public-key "$(cat .tmp/pki/devices/<id>.ed25519.pub)"`.
 set -euo pipefail
 
 cmd="${1:-}"
@@ -33,7 +36,12 @@ case "$cmd" in
     openssl x509 -req -in "$dir/devices/$id.csr" -CA "$dir/device-ca.crt" -CAkey "$dir/device-ca.key" -CAcreateserial \
       -days 365 -out "$dir/devices/$id.crt" -extfile "$dir/devices/$id.ext" 2>/dev/null
     rm -f "$dir/devices/$id.csr" "$dir/devices/$id.ext"
+    openssl genpkey -algorithm ed25519 -out "$dir/devices/$id.ed25519.pem" 2>/dev/null
+    openssl pkey -in "$dir/devices/$id.ed25519.pem" -outform DER | base64 -w0 > "$dir/devices/$id.ed25519"
+    openssl pkey -in "$dir/devices/$id.ed25519.pem" -pubout -outform DER | tail -c 32 | base64 -w0 > "$dir/devices/$id.ed25519.pub"
+    rm -f "$dir/devices/$id.ed25519.pem"
     echo "device certificate $dir/devices/$id.crt (fingerprint: $(openssl x509 -in "$dir/devices/$id.crt" -noout -fingerprint -sha256 | cut -d= -f2))"
+    echo "signing key $dir/devices/$id.ed25519 (public key: $(cat "$dir/devices/$id.ed25519.pub"))"
     ;;
   *)
     echo "usage: $0 init [dir] | device <id> [dir]" >&2

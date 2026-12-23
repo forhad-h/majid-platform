@@ -14,6 +14,7 @@ import type { TLSSocket } from "node:tls";
 import type { Device, DeviceRegistry } from "./devices.ts";
 import type { IdempotencyStore, StoredResponse } from "./idempotency.ts";
 import type { RateLimiter } from "./rate-limit.ts";
+import { importVerifyKey, verifyPositionEvent } from "bayt-al-hikma/signing";
 
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 
@@ -122,6 +123,31 @@ export function buildGateway(opts: GatewayOptions): FastifyInstance {
     return reply.code(ready ? 200 : 503).send({ status: ready ? "ready" : "kafka unavailable" });
   });
 
+  // Imported once per public key; a registry change brings a new key string.
+  type VerifyKey = Awaited<ReturnType<typeof importVerifyKey>>;
+  const verifyKeys = new Map<string, Promise<VerifyKey>>();
+  const verifyKeyFor = (publicKey: string): Promise<VerifyKey> => {
+    const cached = verifyKeys.get(publicKey);
+    if (cached) return cached;
+    if (verifyKeys.size > 10_000) verifyKeys.clear();
+    const k = importVerifyKey(publicKey);
+    k.catch(() => verifyKeys.delete(publicKey));
+    verifyKeys.set(publicKey, k);
+    return k;
+  };
+
+  /** Indexes of the events whose signature doesn't verify with the device's key. */
+  async function badSignatures(events: TelemetryEvent[], publicKey: string): Promise<number[] | string> {
+    let k: VerifyKey;
+    try {
+      k = await verifyKeyFor(publicKey);
+    } catch {
+      return "the device's registered public key is not a valid Ed25519 key";
+    }
+    const ok = await Promise.all(events.map((e) => verifyPositionEvent(e, k)));
+    return ok.flatMap((v, i) => (v ? [] : [i]));
+  }
+
   async function accept(body: unknown, key: string | undefined, device: Device | null): Promise<StoredResponse> {
     // A retried request with the same key gets the same ids, so downstream dedup works too.
     const parsed = parseInput(body, maxBatch, (i) => (key ? `${key}#${i}` : randomUUID()), device ?? undefined);
@@ -130,6 +156,15 @@ export function buildGateway(opts: GatewayOptions): FastifyInstance {
       return { status, body: { error: status === 403 ? "forbidden" : "invalid_telemetry", detail: parsed.error } };
     }
     const events = parsed.events;
+    if (device?.public_key) {
+      // Signed devices: every fix must verify, or none of the request is published.
+      const bad = await badSignatures(events, device.public_key);
+      if (typeof bad === "string") return { status: 500, body: { error: "device_key_invalid", detail: bad } };
+      if (bad.length > 0) {
+        const where = events.length === 1 ? "signature" : bad.slice(0, 20).map((i) => `events.${i}.signature`).join(", ");
+        return { status: 422, body: { error: "invalid_signature", detail: `${where}: does not verify with the device's key` } };
+      }
+    }
     try {
       await opts.producer.send({
         topic: Topics.TelemetryRaw,

@@ -68,9 +68,13 @@ dev-analytics-sink: ## Copy telemetry.raw into ClickHouse for analytics
 	npm run dev:analytics-sink
 
 .PHONY: pki
-pki: ## Create a dev device CA, a gateway certificate and a certificate for van-0001 in .tmp/pki
+pki: ## Create a dev device CA, a gateway certificate, and a certificate and signing key for van-0001 in .tmp/pki
 	scripts/dev-pki.sh init
 	scripts/dev-pki.sh device van-0001
+
+.PHONY: dev-edge-agent
+dev-edge-agent: ## Run a signed edge agent for van-0001 against the mTLS gateway (make pki and register it with its public key first)
+	npm run dev:edge-agent
 
 .PHONY: dev-gateway-mtls
 dev-gateway-mtls: ## Run the gateway with mTLS on :8080 (make pki and register devices first: npm run devices -- add van-0001)
