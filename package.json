@@ -31,7 +31,8 @@
     "fleet:check": "tsx tests/e2e/fleet-check.ts",
     "dev:web": "npm run dev -w web",
     "build:web": "npm run build -w web",
-    "bench:geo": "tsx tests/bench/geo-queries.ts"
+    "bench:geo": "tsx tests/bench/geo-queries.ts",
+    "load:ingest": "tsx tests/load/ingest.ts"
   },
   "devDependencies": {
     "@types/node": "^22.20.8",

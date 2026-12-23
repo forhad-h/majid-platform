@@ -119,6 +119,14 @@ test-integration: ## Integration tests against the running dev stack (make up fi
 e2e-map: ## Browser smoke test of the map (needs the slice, position cache, both APIs and the map running)
 	npm run test:e2e
 
+.PHONY: load-ingest
+load-ingest: ## Load test Kafka -> TimescaleDB with 1M events and 2 writers (make up first)
+	npm run load:ingest -- --events 1000000 --writers 2 --report .tmp/load-ingest.md
+
+.PHONY: load-gateway
+load-gateway: ## Load test the ingest gateway with k6 for 30 s (run make dev-gateway first)
+	docker run --rm --network host -v "$(CURDIR)/tests/load:/load" grafana/k6:1.4.2 run /load/gateway.k6.js
+
 .PHONY: bench-geo
 bench-geo: ## Benchmark the geospatial queries on 100K seeded assets (make up first)
 	npm run bench:geo -- --report .tmp/bench-geo.md

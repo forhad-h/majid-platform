@@ -90,6 +90,19 @@ jobs:
         run: |
           npm run bench:geo -- --requests 1000 --assert-p99 100 --report .tmp/e2e/bench-geo.md
           cat .tmp/e2e/bench-geo.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Load test (Kafka to TimescaleDB, and the gateway with k6)
+        run: |
+          # The e2e writer would store the same events a second time; the test runs its own.
+          pkill -f "services/telemetry-writer" || true
+          npm run load:ingest -- --events 300000 --writers 2 --assert-rate 10000 --report .tmp/e2e/load-ingest.md
+          cat .tmp/e2e/load-ingest.md >> "$GITHUB_STEP_SUMMARY"
+          LOG_LEVEL=warn nohup npm run dev:gateway > .tmp/e2e/gateway.log 2>&1 &
+          for i in $(seq 1 30); do curl -fs localhost:8080/readyz > /dev/null && break; sleep 1; done
+          chmod 777 .tmp/e2e
+          docker run --rm --network host -e DURATION=15s -v "$PWD/tests/load:/load" -v "$PWD/.tmp/e2e:/out" \
+            grafana/k6:1.4.2 run --summary-export /out/k6-gateway.json /load/gateway.k6.js
+          node -e 'const s=require("./.tmp/e2e/k6-gateway.json").metrics; const d=s.http_req_duration;
+            console.log(`### Gateway (k6, 16 users, batches of 100)\n\n| Measure | Result |\n|---|---|\n| Events | ${Math.round(s.telemetry_events.rate)} events/s |\n| Requests | ${Math.round(s.http_reqs.rate)}/s, ${(s.http_req_failed.value*100).toFixed(2)}% failed |\n| Latency | p50 ${d["p(50)"].toFixed(0)} ms, p99 ${d["p(99)"].toFixed(0)} ms |\n`)' >> "$GITHUB_STEP_SUMMARY"
       - name: Map screenshots and service logs
         if: always()
         uses: actions/upload-artifact@v4
