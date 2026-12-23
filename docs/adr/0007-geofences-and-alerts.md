@@ -1,0 +1,60 @@
+# ADR 0007: Geofences and real-time alerts
+
+Date: 2026-12-23 · Status: accepted
+
+## Context
+
+Plan 09: geofence CRUD, a stream processor that evaluates every fix against the
+geofences with enter, exit and sudden-stop rules, the `alerts` topic and table, and
+alerts on the map. al-Idrisi built a geofence evaluator first (its plan 11), and it
+now lives in the shared package as `bayt-al-hikma/geofence` (0.3.0): an H3
+prefilter over each geofence's covering plus an exact point-in-polygon test.
+
+## Decisions
+
+1. **The shared evaluator, not a new one.** Ibn Majid stores each polygon in
+   PostGIS with its covering (`covering_resolution`, `covering_cells BIGINT[]`,
+   from `coveringFor`) and builds a `GeofenceIndex` from those rows. Geofences may
+   not cross the antimeridian yet (the API says so); everything else from plan 04's
+   GeoJSON polygon parsing applies.
+2. **A TypeScript consumer, not Flink.** `services/alert-engine` is a consumer
+   group of its own on `telemetry.raw`, like the writer and the position cache.
+   Per-asset state (the geofences it is inside, recent speeds) lives in memory; Kafka
+   keeps an asset's fixes in order on one partition, so state is per partition and
+   older fixes are ignored. The roadmap's switch to Flink waits until one process
+   can't keep up.
+3. **Rules.**
+   - Enter and exit: an alert when the set of geofences holding an asset changes
+     between two consecutive fixes, per the geofence's `rules` (`{"enter": true,
+     "exit": true}` by default). The first fix seen for an asset only sets state, so
+     a restart or a rebalance doesn't raise alerts for assets already inside.
+   - Sudden stop: at least 10 m/s, then at most 1 m/s within 10 s (settings
+     `ALERT_SUDDEN_STOP_*`), once per stop.
+   - A deleted or deactivated geofence drops out of the state without exit alerts.
+4. **Alerts once each, then the offset.** For each batch the engine stores its
+   alerts (`ON CONFLICT DO NOTHING` on asset, kind, geofence and fix time), publishes
+   them to `alerts` keyed by asset, and only then commits the offset. A crash
+   re-evaluates the batch and raises the same alerts, which the table stores once;
+   the topic may carry a duplicate, with the same `alert_id`. `asset_key` is stored
+   with the alert, because the engine reads Kafka ahead of the writer and the asset
+   row may not exist yet.
+5. **Geofence changes by polling.** The engine checks a version (count and latest
+   `updated_at`) every 2 seconds and rebuilds the index when it changes, so a fence
+   drawn on the map is live within about 2 seconds without another moving part.
+6. **On the map: polling.** The map loads geofences every 10 s and the latest
+   alerts every 3 s from the query API. Pushing alerts over the live gateway's
+   WebSocket is a later step; polling was enough for the demo and keeps the gateway
+   about positions only.
+
+## Results
+
+Locally, with 1,000 simulated vans: a square drawn with the map's tool around Zurich
+raised 1,000 enter alerts (one per van) within about 2 seconds, each stored once,
+and the alerts panel showed them.
+
+## Consequences
+
+- Alert state is lost on restart (by design, see 3); dwell-time rules ("inside for
+  more than 10 minutes") would need state that survives, for example in Redis.
+- Large polygons coarsen their covering (up to 10,000 cells), which keeps the index
+  small; the exact test keeps results right.

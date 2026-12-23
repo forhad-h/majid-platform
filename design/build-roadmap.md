@@ -22,8 +22,8 @@ Status key: ✅ done · 🔜 next · ⬜ planned
 | 05 | Protobuf contracts on the schema registry | 1 | ✅ |
 | 06 | MQTT bridge and simulated fleet | 1 | ✅ |
 | 07 | Load test to 100K events/sec | 1 | ✅ (60K/s on one 4-CPU host) |
-| 08 | Retention, compression and analytics store | 2 | ⬜ |
-| 09 | Geofences and real-time alerts | 2 | 🔜 |
+| 08 | Retention, compression and analytics store | 2 | 🔜 |
+| 09 | Geofences and real-time alerts | 2 | ✅ |
 | 10 | Gateway hardening: mTLS, device identity, shared idempotency | 1 | ⬜ |
 | 11 | Edge agent: store-and-forward with signed telemetry | 3 | ⬜ |
 | 12 | CRDT sync and merge replay | 3 | ⬜ |
@@ -173,7 +173,8 @@ and `tests/load/gateway.k6.js` (`make load-gateway`), both run in CI with a 10K/
 floor. Measured on one 4-CPU machine running everything: about **60,000 events/s**
 stored (2 writers), 35,500 events/s through one gateway process. 100K/s was not
 reached there; the machine's CPUs were the limit, and the report says what to try
-next. See [the baseline](../docs/load-tests/2026-12-23-baseline.md).
+next. A GitHub-hosted runner, with the rest of the stack running, stored 27,700
+events/s. See [the baseline](../docs/load-tests/2026-12-23-baseline.md).
 
 ## 08 · Retention, compression and analytics store
 
@@ -183,13 +184,22 @@ analytical queries, S3/MinIO archive for older data.
 
 **Demo:** a dashboard query over 30 days returns from ClickHouse in under a second.
 
-## 09 · Geofences and real-time alerts
+## 09 · Geofences and real-time alerts ✅
 
 **Builds:** geofence CRUD, a stream processor (a TypeScript consumer first; Flink
 when load needs it) evaluating H3-indexed geofences on each fix, enter/exit and
 sudden-stop rules, the `alerts` topic and table, alerts on the map.
 
 **Demo:** draw a polygon; an alert fires when an aircraft enters it.
+
+**Delivered:** geofence CRUD in the query API (`/v1/geofences`, stored in PostGIS with
+the H3 covering from bayt-al-hikma's shared evaluator), `services/alert-engine` (its
+own consumer group on `telemetry.raw`: enter, exit and sudden-stop rules, alerts
+stored once each in `alerts` and published to the `alerts` topic, geofence changes
+picked up within 2 s), `GET /v1/alerts`, and on the map: geofence outlines, a draw
+tool and a recent-alerts panel. CI draws a geofence in the browser and waits for the
+simulated vans' enter alerts on the map (`npm run geofence:check`, `geofence.png`).
+See [ADR 0007](../docs/adr/0007-geofences-and-alerts.md). Plan 08 comes next.
 
 ## 10 · Gateway hardening
 

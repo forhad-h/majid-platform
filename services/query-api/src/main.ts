@@ -1,6 +1,7 @@
 import { createPool } from "@majid/db";
 import { DEFAULT_H3_RESOLUTION } from "@majid/contracts";
 import { createRedis, PositionCache } from "@majid/positions";
+import { PgGeofenceStore } from "@majid/geofences";
 import { buildQueryApi } from "./app.ts";
 import { PgHistoryStore } from "./history.ts";
 import { PgLatestPositionStore, RedisLatestPositionStore, type LatestPositionStore } from "./store.ts";
@@ -27,6 +28,7 @@ const storedH3Resolution = Number(process.env.H3_RESOLUTION ?? DEFAULT_H3_RESOLU
 const app = buildQueryApi({
   store,
   history: new PgHistoryStore(pool),
+  geofences: new PgGeofenceStore(pool),
   storedH3Resolution,
   corsOrigins,
   logger: { level: process.env.LOG_LEVEL ?? "info" },

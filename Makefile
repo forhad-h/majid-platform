@@ -55,6 +55,10 @@ dev-mqtt-bridge: ## Bridge fleet/+/telemetry from EMQX to Kafka
 dev-fleet-sim: ## Drive 1,000 simulated vans around Zurich over MQTT (FLEET_SIZE to change)
 	npm run dev:fleet-sim
 
+.PHONY: dev-alert-engine
+dev-alert-engine: ## Evaluate telemetry against geofences and the sudden-stop rule (alerts topic and table)
+	npm run dev:alert-engine
+
 .PHONY: dev-gateway
 dev-gateway: ## Run the ingestion gateway on :8080
 	npm run dev:gateway

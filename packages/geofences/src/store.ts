@@ -1,0 +1,280 @@
+import { cellToBigInt, type H3Cell } from "bayt-al-hikma/h3";
+import { coveringFor, type IndexedGeofence } from "bayt-al-hikma/geofence";
+import type { GeoJsonPolygon } from "bayt-al-hikma/geo";
+import type { Pool } from "@majid/db";
+import { DEFAULT_RULES, type AlertEvent, type GeofenceRules } from "./alerts.ts";
+
+export interface Geofence {
+  id: string;
+  name: string;
+  description: string | null;
+  polygon: GeoJsonPolygon;
+  rules: GeofenceRules;
+  active: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface GeofenceWithCovering extends Geofence {
+  covering: { resolution: number; cells: H3Cell[] };
+}
+
+export interface NewGeofence {
+  name: string;
+  description?: string | null;
+  polygon: GeoJsonPolygon;
+  rules?: Partial<GeofenceRules>;
+  active?: boolean;
+}
+
+export interface GeofencePatch {
+  name?: string;
+  description?: string | null;
+  polygon?: GeoJsonPolygon;
+  rules?: Partial<GeofenceRules>;
+  active?: boolean;
+}
+
+export interface StoredAlert extends AlertEvent {
+  id: string;
+  triggered_at: string;
+  acknowledged_at: string | null;
+}
+
+/** Geofences and alerts in Postgres. */
+export interface GeofenceStore {
+  list(opts?: { activeOnly?: boolean }): Promise<Geofence[]>;
+  get(id: string): Promise<Geofence | null>;
+  create(g: NewGeofence): Promise<Geofence>;
+  update(id: string, patch: GeofencePatch): Promise<Geofence | null>;
+  delete(id: string): Promise<boolean>;
+  recentAlerts(opts: { since?: Date; geofenceId?: string; limit: number }): Promise<StoredAlert[]>;
+  acknowledge(id: string): Promise<StoredAlert | null>;
+}
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const hexCell = (b: string): H3Cell => BigInt(b).toString(16);
+
+const COLUMNS = `id, name, description, ST_AsGeoJSON(geom)::json AS polygon, rules, active,
+  created_at, updated_at, covering_resolution, covering_cells::text[] AS covering_cells`;
+
+interface Row {
+  id: string;
+  name: string;
+  description: string | null;
+  polygon: GeoJsonPolygon;
+  rules: Partial<GeofenceRules>;
+  active: boolean;
+  created_at: Date;
+  updated_at: Date;
+  covering_resolution: number | null;
+  covering_cells: string[];
+}
+
+function toGeofence(r: Row): Geofence {
+  return {
+    id: r.id,
+    name: r.name,
+    description: r.description,
+    polygon: { type: "Polygon", coordinates: r.polygon.coordinates },
+    rules: { ...DEFAULT_RULES, ...r.rules },
+    active: r.active,
+    created_at: r.created_at.toISOString(),
+    updated_at: r.updated_at.toISOString(),
+  };
+}
+
+const ALERT_COLUMNS = `id, kind, severity, asset_key, geofence_id, message, event_ts, lat, lon, context,
+  triggered_at, acknowledged_at`;
+
+interface AlertRow {
+  id: string;
+  kind: AlertEvent["kind"];
+  severity: AlertEvent["severity"];
+  asset_key: string;
+  geofence_id: string | null;
+  message: string;
+  event_ts: Date;
+  lat: number;
+  lon: number;
+  context: Record<string, unknown> | null;
+  triggered_at: Date;
+  acknowledged_at: Date | null;
+}
+
+function toAlert(r: AlertRow): StoredAlert {
+  const ctx = r.context ?? {};
+  return {
+    id: r.id,
+    alert_id: String(ctx.alert_id ?? r.id),
+    kind: r.kind,
+    severity: r.severity,
+    asset_key: r.asset_key,
+    geofence_id: r.geofence_id,
+    geofence_name: typeof ctx.geofence_name === "string" ? ctx.geofence_name : null,
+    message: r.message,
+    event_ts: r.event_ts.toISOString(),
+    lat: r.lat,
+    lon: r.lon,
+    context: ctx,
+    triggered_at: r.triggered_at.toISOString(),
+    acknowledged_at: r.acknowledged_at?.toISOString() ?? null,
+  };
+}
+
+export class PgGeofenceStore implements GeofenceStore {
+  constructor(private readonly pool: Pool) {}
+
+  async list(opts: { activeOnly?: boolean } = {}): Promise<Geofence[]> {
+    const r = await this.pool.query<Row>(
+      `SELECT ${COLUMNS} FROM geofences ${opts.activeOnly ? "WHERE active" : ""} ORDER BY created_at, id`,
+    );
+    return r.rows.map(toGeofence);
+  }
+
+  /** Active geofences with their stored H3 covering, for the alert engine's index. */
+  async indexed(): Promise<{ geofences: IndexedGeofence[]; names: Map<string, string>; rules: Map<string, GeofenceRules>; version: string }> {
+    const r = await this.pool.query<Row>(`SELECT ${COLUMNS} FROM geofences WHERE active ORDER BY id`);
+    const geofences: IndexedGeofence[] = [];
+    const names = new Map<string, string>();
+    const rules = new Map<string, GeofenceRules>();
+    for (const row of r.rows) {
+      const g = toGeofence(row);
+      const covering =
+        row.covering_resolution !== null && row.covering_cells.length > 0
+          ? { resolution: row.covering_resolution, cells: row.covering_cells.map(hexCell) }
+          : coveringFor(g.polygon);
+      geofences.push({ id: g.id, polygon: g.polygon, covering });
+      names.set(g.id, g.name);
+      rules.set(g.id, g.rules);
+    }
+    return { geofences, names, rules, version: await this.version() };
+  }
+
+  /** Changes whenever a geofence is created, changed or deleted. */
+  async version(): Promise<string> {
+    const r = await this.pool.query<{ v: string }>(
+      "SELECT count(*)::text || ':' || coalesce(max(updated_at)::text, '') AS v FROM geofences",
+    );
+    return r.rows[0]!.v;
+  }
+
+  async get(id: string): Promise<Geofence | null> {
+    if (!UUID.test(id)) return null;
+    const r = await this.pool.query<Row>(`SELECT ${COLUMNS} FROM geofences WHERE id = $1`, [id]);
+    return r.rows[0] ? toGeofence(r.rows[0]) : null;
+  }
+
+  async create(g: NewGeofence): Promise<Geofence> {
+    const covering = coveringFor(g.polygon);
+    const r = await this.pool.query<Row>(
+      `INSERT INTO geofences (name, description, geom, rules, active, covering_resolution, covering_cells)
+       VALUES ($1, $2, ST_SetSRID(ST_GeomFromGeoJSON($3), 4326), $4, $5, $6, $7::bigint[])
+       RETURNING ${COLUMNS}`,
+      [
+        g.name,
+        g.description ?? null,
+        JSON.stringify(g.polygon),
+        JSON.stringify({ ...DEFAULT_RULES, ...g.rules }),
+        g.active ?? true,
+        covering.resolution,
+        covering.cells.map((c) => cellToBigInt(c).toString()),
+      ],
+    );
+    return toGeofence(r.rows[0]!);
+  }
+
+  async update(id: string, patch: GeofencePatch): Promise<Geofence | null> {
+    const current = await this.get(id);
+    if (!current) return null;
+    const polygon = patch.polygon ?? current.polygon;
+    const covering = patch.polygon ? coveringFor(polygon) : null;
+    const r = await this.pool.query<Row>(
+      `UPDATE geofences SET
+         name = $2, description = $3, rules = $4, active = $5,
+         geom = CASE WHEN $6::text IS NULL THEN geom ELSE ST_SetSRID(ST_GeomFromGeoJSON($6), 4326) END,
+         covering_resolution = COALESCE($7, covering_resolution),
+         covering_cells = COALESCE($8::bigint[], covering_cells),
+         updated_at = NOW()
+       WHERE id = $1 RETURNING ${COLUMNS}`,
+      [
+        id,
+        patch.name ?? current.name,
+        patch.description !== undefined ? patch.description : current.description,
+        JSON.stringify({ ...current.rules, ...patch.rules }),
+        patch.active ?? current.active,
+        patch.polygon ? JSON.stringify(polygon) : null,
+        covering?.resolution ?? null,
+        covering ? covering.cells.map((c) => cellToBigInt(c).toString()) : null,
+      ],
+    );
+    return r.rows[0] ? toGeofence(r.rows[0]) : null;
+  }
+
+  async delete(id: string): Promise<boolean> {
+    if (!UUID.test(id)) return false;
+    // Alerts keep their history; the geofence link is cleared.
+    await this.pool.query("UPDATE alerts SET geofence_id = NULL WHERE geofence_id = $1", [id]);
+    const r = await this.pool.query("DELETE FROM geofences WHERE id = $1", [id]);
+    return (r.rowCount ?? 0) > 0;
+  }
+
+  /** Writes alerts once each (a redelivered fix raises the same alert id again). */
+  async insertAlerts(alerts: readonly AlertEvent[]): Promise<number> {
+    if (alerts.length === 0) return 0;
+    const r = await this.pool.query(
+      `INSERT INTO alerts (asset_id, asset_key, geofence_id, kind, severity, message, event_ts, lat, lon, context)
+       SELECT a.id, u.asset_key, g.id, u.kind, u.severity, u.message, u.event_ts, u.lat, u.lon, u.context::jsonb
+       FROM unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::text[], $6::timestamptz[],
+                   $7::float8[], $8::float8[], $9::text[])
+         AS u(asset_key, geofence_id, kind, severity, message, event_ts, lat, lon, context)
+       LEFT JOIN assets a
+         ON a.source = split_part(u.asset_key, ':', 1)
+        AND a.external_id = substr(u.asset_key, length(split_part(u.asset_key, ':', 1)) + 2)
+       LEFT JOIN geofences g ON g.id::text = u.geofence_id
+       ON CONFLICT DO NOTHING`,
+      [
+        alerts.map((a) => a.asset_key),
+        alerts.map((a) => a.geofence_id),
+        alerts.map((a) => a.kind),
+        alerts.map((a) => a.severity),
+        alerts.map((a) => a.message),
+        alerts.map((a) => a.event_ts),
+        alerts.map((a) => a.lat),
+        alerts.map((a) => a.lon),
+        alerts.map((a) => JSON.stringify({ ...a.context, alert_id: a.alert_id, geofence_name: a.geofence_name })),
+      ],
+    );
+    return r.rowCount ?? 0;
+  }
+
+  async recentAlerts(opts: { since?: Date; geofenceId?: string; limit: number }): Promise<StoredAlert[]> {
+    const where: string[] = [];
+    const params: unknown[] = [];
+    if (opts.since) {
+      params.push(opts.since);
+      where.push(`triggered_at >= $${params.length}`);
+    }
+    if (opts.geofenceId) {
+      if (!UUID.test(opts.geofenceId)) return [];
+      params.push(opts.geofenceId);
+      where.push(`geofence_id = $${params.length}`);
+    }
+    params.push(opts.limit);
+    const r = await this.pool.query<AlertRow>(
+      `SELECT ${ALERT_COLUMNS} FROM alerts WHERE kind IS NOT NULL ${where.length ? `AND ${where.join(" AND ")}` : ""}
+       ORDER BY triggered_at DESC, id LIMIT $${params.length}`,
+      params,
+    );
+    return r.rows.map(toAlert);
+  }
+
+  async acknowledge(id: string): Promise<StoredAlert | null> {
+    if (!UUID.test(id)) return null;
+    const r = await this.pool.query<AlertRow>(
+      `UPDATE alerts SET acknowledged_at = COALESCE(acknowledged_at, NOW()) WHERE id = $1 RETURNING ${ALERT_COLUMNS}`,
+      [id],
+    );
+    return r.rows[0] ? toAlert(r.rows[0]) : null;
+  }
+}
