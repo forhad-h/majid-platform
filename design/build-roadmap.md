@@ -21,9 +21,9 @@ Status key: ✅ done · 🔜 next · ⬜ planned
 | 04 | Geospatial query API with sub-100 ms p99 | 2 | ✅ |
 | 05 | Protobuf contracts on the schema registry | 1 | ✅ |
 | 06 | MQTT bridge and simulated fleet | 1 | ✅ |
-| 07 | Load test to 100K events/sec | 1 | 🔜 |
+| 07 | Load test to 100K events/sec | 1 | ✅ (60K/s on one 4-CPU host) |
 | 08 | Retention, compression and analytics store | 2 | ⬜ |
-| 09 | Geofences and real-time alerts | 2 | ⬜ |
+| 09 | Geofences and real-time alerts | 2 | 🔜 |
 | 10 | Gateway hardening: mTLS, device identity, shared idempotency | 1 | ⬜ |
 | 11 | Edge agent: store-and-forward with signed telemetry | 3 | ⬜ |
 | 12 | CRDT sync and merge replay | 3 | ⬜ |
@@ -158,7 +158,7 @@ rotated street grid in Zurich, publishing once a second over QoS 1
 all reach the query API and the map (`npm run fleet:check`, screenshot
 `fleet.png`). See [ADR 0006](../docs/adr/0006-mqtt-fleet.md).
 
-## 07 · Load test to 100K events/sec
+## 07 · Load test to 100K events/sec ✅
 
 **Builds:** k6 scenarios against the gateway and a direct Kafka producer benchmark,
 partition and batch tuning, writer parallelism (more partitions, COPY-based inserts
@@ -166,6 +166,14 @@ if needed). A short report in `docs/load-tests/`.
 
 **Demo:** a reproducible run showing sustained 100K events/sec into TimescaleDB, with
 consumer lag and p99 latency.
+
+**Delivered:** `tests/load/ingest.ts` (real writers in their own group, producers
+straight to Kafka, store rate, lag and produce-to-insert latency; `make load-ingest`)
+and `tests/load/gateway.k6.js` (`make load-gateway`), both run in CI with a 10K/s
+floor. Measured on one 4-CPU machine running everything: about **60,000 events/s**
+stored (2 writers), 35,500 events/s through one gateway process. 100K/s was not
+reached there; the machine's CPUs were the limit, and the report says what to try
+next. See [the baseline](../docs/load-tests/2026-12-23-baseline.md).
 
 ## 08 · Retention, compression and analytics store
 

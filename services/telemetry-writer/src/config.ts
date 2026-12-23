@@ -15,7 +15,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): WriterConfig {
   return {
     groupId: env.WRITER_GROUP_ID ?? "telemetry-writer",
     h3Resolution,
-    partitionsConsumedConcurrently: Number(env.WRITER_CONCURRENCY ?? 3),
+    partitionsConsumedConcurrently: Number(env.WRITER_CONCURRENCY ?? 6),
     fromBeginning: (env.WRITER_FROM_BEGINNING ?? "true") === "true",
   };
 }
