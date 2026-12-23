@@ -1,4 +1,5 @@
 import { createPool } from "@majid/db";
+import { PgEdgeSync } from "@majid/edge-sync";
 import { DEFAULT_H3_RESOLUTION } from "@majid/contracts";
 import { createRedis, PositionCache } from "@majid/positions";
 import { PgGeofenceStore } from "@majid/geofences";
@@ -30,6 +31,7 @@ const app = buildQueryApi({
   store,
   history: new PgHistoryStore(pool),
   geofences: new PgGeofenceStore(pool),
+  assetState: new PgEdgeSync(pool),
   // ClickHouse (CLICKHOUSE_URL, default :8123); when it is down only the analytics endpoints answer 503.
   analytics: (() => {
     const ch = clickHouseFromEnv();

@@ -9,6 +9,6 @@
   "dependencies": {
     "@majid/contracts": "0.1.0",
     "kafkajs": "^2.2.4",
-    "bayt-al-hikma": "https://github.com/forhad-h/bayt-al-hikma/releases/download/v0.8.0/bayt-al-hikma-0.8.0.tgz"
+    "bayt-al-hikma": "https://github.com/forhad-h/bayt-al-hikma/releases/download/v0.10.0/bayt-al-hikma-0.10.0.tgz"
   }
 }

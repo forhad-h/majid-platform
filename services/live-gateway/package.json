@@ -6,7 +6,7 @@
   "dependencies": {
     "@fastify/websocket": "^11.3.0",
     "@majid/positions": "0.1.0",
-    "bayt-al-hikma": "https://github.com/forhad-h/bayt-al-hikma/releases/download/v0.8.0/bayt-al-hikma-0.8.0.tgz",
+    "bayt-al-hikma": "https://github.com/forhad-h/bayt-al-hikma/releases/download/v0.10.0/bayt-al-hikma-0.10.0.tgz",
     "fastify": "^5.2.0",
     "ioredis": "^5.11.1",
     "zod": "^4.0.0"

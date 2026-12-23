@@ -26,9 +26,9 @@ Status key: ✅ done · 🔜 next · ⬜ planned
 | 09 | Geofences and real-time alerts | 2 | ✅ |
 | 10 | Gateway hardening: mTLS, device identity, shared idempotency | 1 | ✅ (MQTT side left) |
 | 11 | Edge agent: store-and-forward with signed telemetry | 3 | ✅ (Node; Rust later) |
-| 12 | CRDT sync and merge replay | 3 | 🔜 |
+| 12 | CRDT sync and merge replay | 3 | ✅ |
 | 13 | Exactly-once: transactional outbox and DLQ replay | 4 | ✅ |
-| 14 | Observability: traces, metrics, dashboards | 5 | ⬜ |
+| 14 | Observability: traces, metrics, dashboards | 5 | 🔜 |
 | 15 | Kubernetes and infrastructure as code | 4 | ⬜ |
 | 16 | Multi-region active-active and failover | 4 | ⬜ |
 | 17 | Chaos scenarios | 4 | ⬜ |
@@ -259,6 +259,17 @@ exactly-once delivery is core and CRDT sync is not. See
 divergent edges converge.
 
 **Demo:** the replay tool prints the same final state regardless of merge order.
+
+**Delivered:** each asset's edge state (status, driver, odometer, cargo, notes) is an
+Automerge document. The edge agent keeps its copy in SQLite, changes it offline (it
+marks the van moving or stopped) and syncs it through the gateway
+(`/v1/edge/sync`); a dispatch console syncs the same way through the query API.
+Lamport times label each sync in `edge_sync_log`; concurrent writes to one field
+keep one deterministic winner and are reported as conflicts, list items from both
+sides are kept. `npm run edge-replay` shows two divergent edges converge in both
+orders, and `--asset KEY` replays a stored asset's log against its state. The sync
+helpers are shared as `bayt-al-hikma/crdt` (0.10.0). See
+[ADR 0012](../docs/adr/0012-edge-state-sync.md).
 
 ## 13 · Exactly-once: transactional outbox and DLQ replay
 

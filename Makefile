@@ -75,6 +75,10 @@ dev-outbox-relay: ## Move geofence and device changes from the outbox to Kafka e
 dlq: ## List the telemetry DLQ (npm run dlq -- replay --error TEXT --yes to send messages back)
 	npm run dlq -- list
 
+.PHONY: edge-replay
+edge-replay: ## Merge two divergent edges' changes in both orders and show they converge (npm run edge-replay -- --asset KEY for a stored asset)
+	npm run edge-replay
+
 .PHONY: pki
 pki: ## Create a dev device CA, a gateway certificate, and a certificate and signing key for van-0001 in .tmp/pki
 	scripts/dev-pki.sh init

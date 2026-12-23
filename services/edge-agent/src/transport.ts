@@ -1,4 +1,5 @@
 import { request } from "node:https";
+import type { SyncRequest, SyncResponse } from "@majid/edge-sync";
 import type { SendBatch } from "./uploader.ts";
 
 export interface HttpsSenderOptions {
@@ -12,11 +13,13 @@ export interface HttpsSenderOptions {
   timeoutMs?: number;
 }
 
-/** Posts `{ events }` to the gateway over mTLS. Network errors throw; HTTP statuses are returned. */
-export function httpsSender(opts: HttpsSenderOptions): SendBatch {
-  const u = new URL(opts.url);
-  return (events, idempotencyKey) =>
+type PostJson = (url: string, body: unknown, headers?: Record<string, string>) => Promise<{ status: number; body: unknown }>;
+
+/** POSTs JSON over mTLS. Network errors throw; HTTP statuses are returned. */
+export function httpsPoster(opts: Omit<HttpsSenderOptions, "url">): PostJson {
+  return (url, payload, headers = {}) =>
     new Promise((resolve, reject) => {
+      const u = new URL(url);
       const req = request(
         {
           host: u.hostname,
@@ -27,7 +30,7 @@ export function httpsSender(opts: HttpsSenderOptions): SendBatch {
           cert: opts.cert,
           key: opts.key,
           timeout: opts.timeoutMs ?? 15_000,
-          headers: { "content-type": "application/json", "idempotency-key": idempotencyKey },
+          headers: { "content-type": "application/json", ...headers },
         },
         (res) => {
           let text = "";
@@ -46,6 +49,24 @@ export function httpsSender(opts: HttpsSenderOptions): SendBatch {
       );
       req.on("timeout", () => req.destroy(new Error("gateway timed out")));
       req.on("error", reject);
-      req.end(JSON.stringify({ events }));
+      req.end(JSON.stringify(payload));
     });
+}
+
+/** Posts `{ events }` to the gateway over mTLS. Network errors throw; HTTP statuses are returned. */
+export function httpsSender(opts: HttpsSenderOptions): SendBatch {
+  const post = httpsPoster(opts);
+  return (events, idempotencyKey) => post(opts.url, { events }, { "idempotency-key": idempotencyKey });
+}
+
+export type SyncSender = (req: SyncRequest) => Promise<SyncResponse>;
+
+/** Sends an asset-state sync to the gateway (`/v1/edge/sync`); throws unless it answers 200. */
+export function httpsSyncSender(opts: HttpsSenderOptions): SyncSender {
+  const post = httpsPoster(opts);
+  return async (req) => {
+    const r = await post(opts.url, req);
+    if (r.status !== 200) throw new Error(`sync refused: ${r.status} ${JSON.stringify(r.body)}`);
+    return r.body as SyncResponse;
+  };
 }

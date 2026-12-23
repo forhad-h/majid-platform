@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { parseSyncRequest, SyncRejected, type PgEdgeSync } from "@majid/edge-sync";
 import Fastify, { type FastifyInstance, type FastifyRequest, type FastifyServerOptions } from "fastify";
 import {
   assetKey,
@@ -95,6 +96,8 @@ export interface GatewayOptions {
   rateLimitRps?: number;
   /** How long a retry waits for the same key's first request to finish (default 10 s). */
   pendingWaitMs?: number;
+  /** Edge asset-state sync (plan 12); without it `/v1/edge/sync` answers 503. */
+  edgeSync?: Pick<PgEdgeSync, "sync">;
   /** Reads the client certificate; tests replace it, since inject() has no TLS socket. */
   peer?: (req: FastifyRequest) => { cn: string; fingerprint: string } | null;
 }
@@ -257,6 +260,41 @@ export function buildGateway(opts: GatewayOptions): FastifyInstance {
     const { response, replayed } = await once(scoped, hash, () => accept(req.body, key, who.device));
     if (replayed) reply.header("idempotent-replayed", "true");
     return reply.code(response.status).send(response.body);
+  });
+
+  /**
+   * Edge asset-state sync. The asset is the one the device is registered for, so a
+   * device can only change its own asset's state. Without a registry (dev only) the
+   * body names the asset. Safe to retry: changes the server has are ignored.
+   */
+  app.post("/v1/edge/sync", async (req, reply) => {
+    if (!opts.edgeSync) return reply.code(503).send({ error: "unavailable", detail: "edge sync is not configured" });
+    const who = await identify(req);
+    if ("status" in who) return reply.code(who.status).send({ error: who.error, detail: who.detail });
+    if (opts.rateLimiter) {
+      const limit = await opts.rateLimiter.hit(who.client, who.device?.rate_limit_rps ?? rateLimitRps);
+      if (!limit.allowed) {
+        return reply.code(429).header("retry-after", String(limit.retryAfterS)).send({ error: "rate_limited", detail: "too many requests, slow down" });
+      }
+    }
+    const parsed = parseSyncRequest(req.body);
+    if (typeof parsed === "string") return reply.code(400).send({ error: "invalid_sync", detail: parsed });
+    let assetKey: string;
+    if (who.device) {
+      assetKey = `${who.device.source}:${who.device.external_id}`;
+    } else {
+      const asset = (req.body as { asset_key?: unknown }).asset_key;
+      if (typeof asset !== "string" || !/^[a-z0-9-]{1,32}:[\x21-\x7e]{1,128}$/.test(asset)) {
+        return reply.code(400).send({ error: "invalid_sync", detail: "asset_key (source:external_id) is required without device certificates" });
+      }
+      assetKey = asset;
+    }
+    try {
+      return reply.send(await opts.edgeSync.sync(assetKey, who.device?.device_id ?? null, parsed));
+    } catch (e) {
+      if (e instanceof SyncRejected) return reply.code(422).send({ error: "invalid_changes", detail: e.message });
+      throw e;
+    }
   });
 
   return app;
