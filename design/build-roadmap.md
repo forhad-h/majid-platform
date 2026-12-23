@@ -26,8 +26,8 @@ Status key: ✅ done · 🔜 next · ⬜ planned
 | 09 | Geofences and real-time alerts | 2 | ✅ |
 | 10 | Gateway hardening: mTLS, device identity, shared idempotency | 1 | ✅ (MQTT side left) |
 | 11 | Edge agent: store-and-forward with signed telemetry | 3 | ✅ (Node; Rust later) |
-| 12 | CRDT sync and merge replay | 3 | ⬜ |
-| 13 | Exactly-once: transactional outbox and DLQ replay | 4 | 🔜 |
+| 12 | CRDT sync and merge replay | 3 | 🔜 |
+| 13 | Exactly-once: transactional outbox and DLQ replay | 4 | ✅ |
 | 14 | Observability: traces, metrics, dashboards | 5 | ⬜ |
 | 15 | Kubernetes and infrastructure as code | 4 | ⬜ |
 | 16 | Multi-region active-active and failover | 4 | ⬜ |
@@ -267,6 +267,16 @@ exactly once, a DLQ inspector and replay command, poison-message handling in the
 writer.
 
 **Demo:** kill the relay mid-batch; no event is lost or duplicated.
+
+**Delivered:** geofence and device changes write a `state.changes` event to an
+`outbox` table in the same transaction. `services/outbox-relay` moves the rows to
+Kafka with a transactional producer and a commit marker on `outbox.relay-state`, so a
+restart after a crash neither loses nor resends a batch; the relay loop is shared as
+`bayt-al-hikma/outbox` (0.8.0). The writer sends fixes the database rejects to the DLQ
+with a `db:` error instead of retrying the batch forever, and `npm run dlq -- list |
+replay` reads and replays the DLQ. The integration test kills the relay after a
+commit and inside an open transaction and checks 300 events arrive once each, in
+order. See [ADR 0011](../docs/adr/0011-exactly-once-outbox.md).
 
 ## 14 · Observability
 

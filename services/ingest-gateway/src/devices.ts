@@ -1,4 +1,5 @@
-import type { Pool } from "@majid/db";
+import { Topics } from "@majid/contracts";
+import { enqueueOutbox, stateChange, withTransaction, type Pool } from "@majid/db";
 
 export interface Device {
   device_id: string;
@@ -40,24 +41,46 @@ export class PgDeviceRegistry implements DeviceRegistry {
     return device;
   }
 
+  /** Registry changes also write a `state.changes` event to the outbox, in the same transaction. */
   async upsert(d: Omit<Device, "status"> & { status?: Device["status"] }): Promise<Device> {
-    const r = await this.pool.query<Device>(
-      `INSERT INTO devices (device_id, source, external_id, asset_type, status, cert_fingerprint, rate_limit_rps, public_key)
+    const device = await withTransaction(this.pool, async (client) => {
+      const r = await client.query<Device>(
+        `INSERT INTO devices (device_id, source, external_id, asset_type, status, cert_fingerprint, rate_limit_rps, public_key)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
        ON CONFLICT (device_id) DO UPDATE SET source = EXCLUDED.source, external_id = EXCLUDED.external_id,
          asset_type = EXCLUDED.asset_type, status = EXCLUDED.status, cert_fingerprint = EXCLUDED.cert_fingerprint,
          rate_limit_rps = EXCLUDED.rate_limit_rps, public_key = EXCLUDED.public_key, updated_at = NOW()
        RETURNING device_id, source, external_id, asset_type, status, cert_fingerprint, rate_limit_rps, public_key`,
-      [d.device_id, d.source, d.external_id, d.asset_type, d.status ?? "active", d.cert_fingerprint, d.rate_limit_rps, d.public_key ?? null],
-    );
+        [
+          d.device_id,
+          d.source,
+          d.external_id,
+          d.asset_type,
+          d.status ?? "active",
+          d.cert_fingerprint,
+          d.rate_limit_rps,
+          d.public_key ?? null,
+        ],
+      );
+      const saved = r.rows[0]!;
+      await enqueueOutbox(client, [stateChange(Topics.StateChanges, "device.upserted", `device:${saved.device_id}`, saved)]);
+      return saved;
+    });
     this.cache.delete(d.device_id);
-    return r.rows[0]!;
+    return device;
   }
 
   async setStatus(deviceId: string, status: Device["status"]): Promise<boolean> {
-    const r = await this.pool.query("UPDATE devices SET status = $2, updated_at = NOW() WHERE device_id = $1", [deviceId, status]);
+    const changed = await withTransaction(this.pool, async (client) => {
+      const r = await client.query("UPDATE devices SET status = $2, updated_at = NOW() WHERE device_id = $1", [deviceId, status]);
+      if ((r.rowCount ?? 0) === 0) return false;
+      await enqueueOutbox(client, [
+        stateChange(Topics.StateChanges, "device.status_changed", `device:${deviceId}`, { device_id: deviceId, status }),
+      ]);
+      return true;
+    });
     this.cache.delete(deviceId);
-    return (r.rowCount ?? 0) > 0;
+    return changed;
   }
 
   async list(): Promise<Device[]> {

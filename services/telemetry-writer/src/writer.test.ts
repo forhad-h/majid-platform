@@ -28,6 +28,7 @@ describe("decodeBatch", () => {
       msg(encodeTelemetryMessage({ ...ev(), lat: 123 } as TelemetryEvent), "2"),
     ]);
     expect(out.valid).toHaveLength(1);
+    expect(out.validMessages.map((m) => m.offset)).toEqual(["0"]);
     expect(out.invalid.map((i) => i.message.offset)).toEqual(["1", "2"]);
     expect(out.invalid[1]!.error).toContain("lat");
   });

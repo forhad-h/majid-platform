@@ -67,6 +67,14 @@ dev-alert-engine: ## Evaluate telemetry against geofences and the sudden-stop ru
 dev-analytics-sink: ## Copy telemetry.raw into ClickHouse for analytics
 	npm run dev:analytics-sink
 
+.PHONY: dev-outbox-relay
+dev-outbox-relay: ## Move geofence and device changes from the outbox to Kafka exactly once (state.changes)
+	npm run dev:outbox-relay
+
+.PHONY: dlq
+dlq: ## List the telemetry DLQ (npm run dlq -- replay --error TEXT --yes to send messages back)
+	npm run dlq -- list
+
 .PHONY: pki
 pki: ## Create a dev device CA, a gateway certificate, and a certificate and signing key for van-0001 in .tmp/pki
 	scripts/dev-pki.sh init
