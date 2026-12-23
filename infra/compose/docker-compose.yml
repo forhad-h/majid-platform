@@ -83,6 +83,26 @@ services:
       retries: 30
       start_period: 10s
 
+  clickhouse:
+    # Analytics store (plan 08): every fix, kept for 400 days, for dashboard queries
+    # over weeks and months. Fed from Kafka by services/analytics-sink.
+    image: clickhouse/clickhouse-server:24.8
+    environment:
+      CLICKHOUSE_DB: majid
+      CLICKHOUSE_USER: majid
+      CLICKHOUSE_PASSWORD: majid
+      CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: "1"
+    ports:
+      - "${MAJID_CLICKHOUSE_PORT:-8123}:8123"
+    volumes:
+      - clickhouse-data:/var/lib/clickhouse
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8123/ping | grep -q Ok"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 5s
+
   # Optional web UI for topics and messages: `make console` (http://localhost:8088).
   console:
     image: redpandadata/console:v2.7.2
@@ -100,3 +120,4 @@ services:
 volumes:
   redpanda-data:
   timescale-data:
+  clickhouse-data:

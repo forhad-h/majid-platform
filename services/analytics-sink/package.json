@@ -1,0 +1,12 @@
+{
+  "name": "@majid/analytics-sink",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@majid/analytics": "0.1.0",
+    "@majid/contracts": "0.1.0",
+    "@majid/kafka": "0.1.0",
+    "pino": "^10.0.0"
+  }
+}

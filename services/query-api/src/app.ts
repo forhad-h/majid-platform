@@ -8,9 +8,12 @@ import type { AreaHit, AreaQuery, HistoryArea, HistoryStore } from "./history.ts
 import type { LatestPositionStore } from "./store.ts";
 import type { GeofenceStore } from "@majid/geofences";
 import { registerGeofenceRoutes } from "./geofence-routes.ts";
+import { registerAnalyticsRoutes, type AnalyticsStore } from "./analytics-routes.ts";
 
 export interface QueryApiOptions {
   store: LatestPositionStore;
+  /** ClickHouse rollups (plan 08); without it the analytics endpoints answer 503. */
+  analytics?: AnalyticsStore;
   /** Geofences and alerts (plan 09); without it those endpoints answer 503. */
   geofences?: GeofenceStore;
   /** TimescaleDB history; without it the history endpoints answer 503. */
@@ -312,6 +315,7 @@ export function buildQueryApi(opts: QueryApiOptions): FastifyInstance {
   });
 
   registerGeofenceRoutes(app, opts.geofences);
+  registerAnalyticsRoutes(app, opts.analytics);
 
   return app;
 }

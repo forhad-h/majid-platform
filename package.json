@@ -20,6 +20,7 @@
     "db:migrate": "tsx packages/db/src/cli/migrate.ts",
     "kafka:topics": "tsx packages/kafka/src/cli/create-topics.ts",
     "schema:register": "tsx packages/kafka/src/cli/register-schemas.ts",
+    "analytics:migrate": "tsx packages/analytics/src/cli/migrate.ts",
     "dev:gateway": "tsx services/ingest-gateway/src/main.ts",
     "dev:writer": "tsx services/telemetry-writer/src/main.ts",
     "dev:adapter": "tsx services/opensky-adapter/src/main.ts",
@@ -29,11 +30,13 @@
     "dev:mqtt-bridge": "tsx services/mqtt-bridge/src/main.ts",
     "dev:fleet-sim": "tsx services/fleet-sim/src/main.ts",
     "dev:alert-engine": "tsx services/alert-engine/src/main.ts",
+    "dev:analytics-sink": "tsx services/analytics-sink/src/main.ts",
     "fleet:check": "tsx tests/e2e/fleet-check.ts",
     "geofence:check": "tsx tests/e2e/geofence-check.ts",
     "dev:web": "npm run dev -w web",
     "build:web": "npm run build -w web",
     "bench:geo": "tsx tests/bench/geo-queries.ts",
+    "bench:analytics": "tsx tests/bench/analytics-30d.ts",
     "load:ingest": "tsx tests/load/ingest.ts"
   },
   "devDependencies": {
