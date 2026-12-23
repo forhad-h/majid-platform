@@ -1,0 +1,34 @@
+export interface GatewayConfig {
+  port: number;
+  idempotency: "redis" | "memory";
+  idempotencyTtlSeconds: number;
+  /** Requests per second per client; 0 turns limits off (the default without mTLS). */
+  rateLimitRps: number;
+  /** Files for mTLS; null serves plain HTTP (dev and load tests). */
+  tls: { certFile: string; keyFile: string; caFile: string } | null;
+}
+
+export function loadConfig(env: NodeJS.ProcessEnv = process.env): GatewayConfig {
+  const idempotency = (env.GATEWAY_IDEMPOTENCY ?? "redis") as GatewayConfig["idempotency"];
+  if (idempotency !== "redis" && idempotency !== "memory") throw new Error(`GATEWAY_IDEMPOTENCY must be redis or memory, got ${idempotency}`);
+  const tlsMode = env.GATEWAY_TLS ?? "off";
+  if (tlsMode !== "off" && tlsMode !== "mtls") throw new Error(`GATEWAY_TLS must be off or mtls, got ${tlsMode}`);
+  const dir = env.GATEWAY_TLS_DIR ?? ".tmp/pki";
+  // Per device with mTLS; without it every client shares one address in dev and load tests.
+  const rateLimitRps = Number(env.GATEWAY_RATE_LIMIT_RPS ?? (tlsMode === "mtls" ? 50 : 0));
+  if (!Number.isInteger(rateLimitRps) || rateLimitRps < 0) throw new Error(`GATEWAY_RATE_LIMIT_RPS must be a whole number, got ${env.GATEWAY_RATE_LIMIT_RPS}`);
+  return {
+    port: Number(env.GATEWAY_PORT ?? 8080),
+    idempotency,
+    idempotencyTtlSeconds: Number(env.GATEWAY_IDEMPOTENCY_TTL_SECONDS ?? 86_400),
+    rateLimitRps,
+    tls:
+      tlsMode === "mtls"
+        ? {
+            certFile: env.GATEWAY_TLS_CERT ?? `${dir}/gateway.crt`,
+            keyFile: env.GATEWAY_TLS_KEY ?? `${dir}/gateway.key`,
+            caFile: env.GATEWAY_TLS_CA ?? `${dir}/device-ca.crt`,
+          }
+        : null,
+  };
+}

@@ -22,6 +22,7 @@
     "schema:register": "tsx packages/kafka/src/cli/register-schemas.ts",
     "analytics:migrate": "tsx packages/analytics/src/cli/migrate.ts",
     "dev:gateway": "tsx services/ingest-gateway/src/main.ts",
+    "devices": "tsx services/ingest-gateway/src/cli/devices.ts",
     "dev:writer": "tsx services/telemetry-writer/src/main.ts",
     "dev:adapter": "tsx services/opensky-adapter/src/main.ts",
     "dev:position-cache": "tsx services/position-cache/src/main.ts",
