@@ -119,3 +119,48 @@ body,
   text-align: right;
   font-variant-numeric: tabular-nums;
 }
+.draw {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+  margin: 8px 0 4px;
+}
+.draw button {
+  font: inherit;
+  padding: 3px 10px;
+  border-radius: 6px;
+  border: 1px solid #7c3aed;
+  background: #fff;
+  color: #5b21b6;
+  cursor: pointer;
+}
+.draw button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.alerts {
+  bottom: 12px;
+  left: 12px;
+  max-width: 360px;
+}
+.alerts h2 {
+  font-size: 14px;
+  margin: 0 0 4px;
+}
+.alerts ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.alerts li {
+  padding: 2px 0 2px 8px;
+  border-left: 3px solid #2563eb;
+  margin: 3px 0;
+}
+.alerts li.warning {
+  border-color: #ea580c;
+}
+.alerts li.critical {
+  border-color: #dc2626;
+}

@@ -1,0 +1,94 @@
+import type { FastifyInstance } from "fastify";
+import { z } from "zod";
+import type { GeofenceStore } from "@majid/geofences";
+import { parsePolygon } from "./areas.ts";
+
+const MAX_ALERTS = 500;
+
+const Rules = z.object({ enter: z.boolean().optional(), exit: z.boolean().optional() }).strict();
+const NewGeofence = z
+  .object({
+    name: z.string().trim().min(1).max(100),
+    description: z.string().max(1000).nullable().optional(),
+    polygon: z.unknown(),
+    rules: Rules.optional(),
+    active: z.boolean().optional(),
+  })
+  .strict();
+const GeofencePatch = NewGeofence.partial().strict();
+const AlertsQuery = z.object({
+  since: z.iso.datetime({ offset: true }).transform((s) => new Date(s)).optional(),
+  geofence: z.string().max(64).optional(),
+  limit: z.coerce.number().int().min(1).max(MAX_ALERTS).default(100),
+});
+
+/**
+ * Geofence CRUD and recent alerts (plan 09). Polygons are GeoJSON, stored in
+ * PostGIS with their H3 covering, which the alert engine picks up within seconds.
+ */
+export function registerGeofenceRoutes(app: FastifyInstance, store: GeofenceStore | undefined): void {
+  const unavailable = { error: "unavailable", detail: "geofence store is not configured" };
+  const issues = (e: z.ZodError) => e.issues.map((i) => `${i.path.join(".") || "body"}: ${i.message}`).join("; ");
+
+  function polygonOf(input: unknown) {
+    const p = parsePolygon(input);
+    if (!p.ok) return { error: `polygon: ${p.error}` };
+    // Stored as a PostGIS polygon in -180..180; a fence across the dateline would wrap the globe.
+    if (p.area.crossesAntimeridian) return { error: "polygon: geofences may not cross the antimeridian yet" };
+    return { polygon: { type: "Polygon" as const, coordinates: p.area.rings } };
+  }
+
+  app.get("/v1/geofences", async (_req, reply) => {
+    if (!store) return reply.code(503).send(unavailable);
+    return { geofences: await store.list() };
+  });
+
+  app.post("/v1/geofences", async (req, reply) => {
+    if (!store) return reply.code(503).send(unavailable);
+    const b = NewGeofence.safeParse(req.body);
+    if (!b.success) return reply.code(400).send({ error: "invalid_geofence", detail: issues(b.error) });
+    const p = polygonOf(b.data.polygon);
+    if ("error" in p) return reply.code(400).send({ error: "invalid_geofence", detail: p.error });
+    const g = await store.create({ ...b.data, polygon: p.polygon });
+    return reply.code(201).header("location", `/v1/geofences/${g.id}`).send(g);
+  });
+
+  app.get<{ Params: { id: string } }>("/v1/geofences/:id", async (req, reply) => {
+    if (!store) return reply.code(503).send(unavailable);
+    const g = await store.get(req.params.id);
+    return g ? g : reply.code(404).send({ error: "not_found" });
+  });
+
+  app.patch<{ Params: { id: string } }>("/v1/geofences/:id", async (req, reply) => {
+    if (!store) return reply.code(503).send(unavailable);
+    const b = GeofencePatch.safeParse(req.body);
+    if (!b.success) return reply.code(400).send({ error: "invalid_geofence", detail: issues(b.error) });
+    let polygon;
+    if (b.data.polygon !== undefined) {
+      const p = polygonOf(b.data.polygon);
+      if ("error" in p) return reply.code(400).send({ error: "invalid_geofence", detail: p.error });
+      polygon = p.polygon;
+    }
+    const g = await store.update(req.params.id, { ...b.data, polygon });
+    return g ? g : reply.code(404).send({ error: "not_found" });
+  });
+
+  app.delete<{ Params: { id: string } }>("/v1/geofences/:id", async (req, reply) => {
+    if (!store) return reply.code(503).send(unavailable);
+    return (await store.delete(req.params.id)) ? reply.code(204).send() : reply.code(404).send({ error: "not_found" });
+  });
+
+  app.get("/v1/alerts", async (req, reply) => {
+    if (!store) return reply.code(503).send(unavailable);
+    const q = AlertsQuery.safeParse(req.query);
+    if (!q.success) return reply.code(400).send({ error: "invalid_query", detail: issues(q.error) });
+    const alerts = await store.recentAlerts({ since: q.data.since, geofenceId: q.data.geofence, limit: q.data.limit });
+    return reply.header("cache-control", "no-store").send({ alerts });
+  });
+
+  app.post<{ Params: { id: string } }>("/v1/alerts/:id/ack", async (req, reply) => {
+    if (!store) return reply.code(503).send(unavailable);
+    const a = await store.acknowledge(req.params.id);
+    return a ? a : reply.code(404).send({ error: "not_found" });
+  });
+}

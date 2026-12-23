@@ -8,6 +8,7 @@ import { config } from "./config.ts";
 import { assetLabel, formatAge, formatAltitude, formatCoord, formatHeading, formatSpeed } from "./format.ts";
 import { LEGEND } from "./icons.ts";
 import { assetLayers } from "./layers.ts";
+import { alertLine, createGeofence, fetchAlerts, fetchGeofences, geofenceLayers, ringFromClicks, type Alert, type Geofence } from "./geofences.ts";
 import { LiveFeed, resolveLiveUrl, type FeedState } from "./live.ts";
 import { resolveMapStyle, type ResolvedStyle } from "./mapStyle.ts";
 import { ageSeconds, drawPosition } from "./motion.ts";
@@ -59,6 +60,29 @@ function useLiveFeed(viewBox: ViewBox | null | undefined, enabled: boolean): Fee
   return useSyncExternalStore(feed.subscribe, feed.getState);
 }
 
+/** Geofences (every 10 s) and recent alerts (every 3 s) from the query API. */
+function useGeofencesAndAlerts(enabled: boolean) {
+  const [geofences, setGeofences] = useState<Geofence[]>([]);
+  const [alerts, setAlerts] = useState<Alert[]>([]);
+  const [tick, setTick] = useState(0);
+  useEffect(() => {
+    if (!enabled) return;
+    let stop = false;
+    const loadFences = () => fetchGeofences(config.apiBase).then((g) => !stop && setGeofences(g)).catch(() => undefined);
+    const loadAlerts = () => fetchAlerts(config.apiBase, 8).then((a) => !stop && setAlerts(a)).catch(() => undefined);
+    void loadFences();
+    void loadAlerts();
+    const f = setInterval(loadFences, 10_000);
+    const a = setInterval(loadAlerts, 3_000);
+    return () => {
+      stop = true;
+      clearInterval(f);
+      clearInterval(a);
+    };
+  }, [enabled, tick]);
+  return { geofences, alerts, reload: () => setTick((t) => t + 1) };
+}
+
 function statusText(s: FeedState, updatedAgo: number | null): string {
   const every = `${Math.round(config.pollMs / 1000)} s`;
   const updated = updatedAgo === null ? "waiting for data" : `updated ${formatAge(updatedAgo)}`;
@@ -88,6 +112,10 @@ export function App() {
   }, []);
 
   const feed = useLiveFeed(viewBox, style !== null);
+  const { geofences, alerts, reload } = useGeofencesAndAlerts(style !== null);
+  // Draw tool: null when not drawing, else the points clicked so far.
+  const [draft, setDraft] = useState<[number, number][] | null>(null);
+  const [drawError, setDrawError] = useState<string | null>(null);
   const { assets, skewMs, updatedAt } = feed;
 
   const onViewChanged = useCallback((e: ViewStateChangeEvent | MapEvent) => {
@@ -99,13 +127,33 @@ export function App() {
   const selected = selectedId ? (assets.find((a) => a.asset_key === selectedId) ?? null) : null;
 
   const layers = useMemo(
-    () => assetLayers({ assets, nowMs: now, skewMs, zoom, selectedId }),
-    [assets, now, skewMs, zoom, selectedId],
+    () => [...geofenceLayers(geofences, draft ?? [], alerts), ...assetLayers({ assets, nowMs: now, skewMs, zoom, selectedId })],
+    [geofences, draft, alerts, assets, now, skewMs, zoom, selectedId],
   );
 
-  const onClick = useCallback((info: PickingInfo<AssetPosition>) => {
-    setSelectedId(info.object ? info.object.asset_key : null);
-  }, []);
+  const onClick = useCallback(
+    (info: PickingInfo<AssetPosition>) => {
+      if (draft !== null) {
+        if (info.coordinate) setDraft([...draft, [info.coordinate[0]!, info.coordinate[1]!]]);
+        return;
+      }
+      setSelectedId(info.object ? info.object.asset_key : null);
+    },
+    [draft],
+  );
+
+  const saveDraft = useCallback(async () => {
+    const ring = draft ? ringFromClicks(draft) : null;
+    if (!ring) return;
+    try {
+      await createGeofence(config.apiBase, `Geofence ${geofences.length + 1}`, ring);
+      setDraft(null);
+      setDrawError(null);
+      reload();
+    } catch (err) {
+      setDrawError((err as Error).message);
+    }
+  }, [draft, geofences.length, reload]);
 
   const getTooltip = useCallback(
     (info: PickingInfo<AssetPosition>) => (info.object ? { text: assetLabel(info.object) } : null),
@@ -144,6 +192,27 @@ export function App() {
           {statusText(feed, updatedAgo)}
         </p>
         {style.offline && <p className="status muted">Basemap unavailable, showing an offline grid.</p>}
+        <div className="draw" data-testid="draw-tools">
+          {draft === null ? (
+            <button type="button" data-testid="draw-geofence" onClick={() => setDraft([])}>
+              Draw geofence
+            </button>
+          ) : (
+            <>
+              <span>{draft.length < 3 ? `Click the map to add corners (${draft.length} of at least 3)` : `${draft.length} corners`}</span>
+              <button type="button" data-testid="save-geofence" disabled={ringFromClicks(draft) === null} onClick={() => void saveDraft()}>
+                Save
+              </button>
+              <button type="button" onClick={() => setDraft(null)}>
+                Cancel
+              </button>
+            </>
+          )}
+          {drawError && <p className="status error">{drawError}</p>}
+        </div>
+        <p className="muted" data-testid="geofence-count">
+          {geofences.filter((g) => g.active).length} geofences
+        </p>
         <ul className="legend">
           {LEGEND.map((l) => (
             <li key={l.label}>
@@ -153,6 +222,19 @@ export function App() {
           ))}
         </ul>
       </section>
+
+      {alerts.length > 0 && (
+        <section className="panel alerts" aria-label="Recent alerts" data-testid="alerts">
+          <h2>Alerts</h2>
+          <ul>
+            {alerts.map((a) => (
+              <li key={a.id} className={a.severity}>
+                {alertLine(a, now)}
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
 
       {selected && <AssetDetails asset={selected} nowMs={now} skewMs={skewMs} onClose={() => setSelectedId(null)} />}
     </div>

@@ -6,9 +6,13 @@ import { DEFAULT_H3_RESOLUTION } from "@majid/contracts";
 import { cellsAsBigInt, h3Area, h3Contains, MAX_K, parsePolygon, polygonContains } from "./areas.ts";
 import type { AreaHit, AreaQuery, HistoryArea, HistoryStore } from "./history.ts";
 import type { LatestPositionStore } from "./store.ts";
+import type { GeofenceStore } from "@majid/geofences";
+import { registerGeofenceRoutes } from "./geofence-routes.ts";
 
 export interface QueryApiOptions {
   store: LatestPositionStore;
+  /** Geofences and alerts (plan 09); without it those endpoints answer 503. */
+  geofences?: GeofenceStore;
   /** TimescaleDB history; without it the history endpoints answer 503. */
   history?: HistoryStore;
   /** Resolution of `telemetry.h3_cell` (H3_RESOLUTION), for H3 history queries. */
@@ -306,6 +310,8 @@ export function buildQueryApi(opts: QueryApiOptions): FastifyInstance {
       fixes,
     });
   });
+
+  registerGeofenceRoutes(app, opts.geofences);
 
   return app;
 }
