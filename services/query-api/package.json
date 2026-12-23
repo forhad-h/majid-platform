@@ -4,6 +4,7 @@
   "private": true,
   "type": "module",
   "dependencies": {
+    "@majid/analytics": "0.1.0",
     "@majid/contracts": "0.1.0",
     "@majid/db": "0.1.0",
     "@majid/geofences": "0.1.0",

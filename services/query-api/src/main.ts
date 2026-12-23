@@ -2,6 +2,7 @@ import { createPool } from "@majid/db";
 import { DEFAULT_H3_RESOLUTION } from "@majid/contracts";
 import { createRedis, PositionCache } from "@majid/positions";
 import { PgGeofenceStore } from "@majid/geofences";
+import { clickHouseFromEnv, dailySummary, hourlyActivity } from "@majid/analytics";
 import { buildQueryApi } from "./app.ts";
 import { PgHistoryStore } from "./history.ts";
 import { PgLatestPositionStore, RedisLatestPositionStore, type LatestPositionStore } from "./store.ts";
@@ -29,6 +30,11 @@ const app = buildQueryApi({
   store,
   history: new PgHistoryStore(pool),
   geofences: new PgGeofenceStore(pool),
+  // ClickHouse (CLICKHOUSE_URL, default :8123); when it is down only the analytics endpoints answer 503.
+  analytics: (() => {
+    const ch = clickHouseFromEnv();
+    return { daily: (days: number, source?: string) => dailySummary(ch, days, source), hourly: (days: number, source: string) => hourlyActivity(ch, days, source) };
+  })(),
   storedH3Resolution,
   corsOrigins,
   logger: { level: process.env.LOG_LEVEL ?? "info" },

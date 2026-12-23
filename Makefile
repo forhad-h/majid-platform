@@ -19,9 +19,9 @@ install: ## Install Node dependencies
 	npm ci
 
 .PHONY: up
-up: ## Start Redpanda, TimescaleDB, Redis and EMQX, then migrate, create topics and register schemas
-	$(COMPOSE) up -d --wait redpanda timescaledb redis emqx
-	$(MAKE) migrate topics schema
+up: ## Start Redpanda, TimescaleDB, Redis, EMQX and ClickHouse, then migrate, create topics and register schemas
+	$(COMPOSE) up -d --wait redpanda timescaledb redis emqx clickhouse
+	$(MAKE) migrate topics schema analytics-migrate
 
 .PHONY: down
 down: ## Stop the dev stack (keeps data)
@@ -43,6 +43,10 @@ migrate: ## Apply database migrations
 topics: ## Create Kafka topics (idempotent)
 	npm run kafka:topics
 
+.PHONY: analytics-migrate
+analytics-migrate: ## Create the ClickHouse analytics tables and rollups (idempotent)
+	npm run analytics:migrate
+
 .PHONY: schema
 schema: ## Register the v2 telemetry schema (Protobuf, BACKWARD) on the schema registry
 	npm run schema:register
@@ -58,6 +62,10 @@ dev-fleet-sim: ## Drive 1,000 simulated vans around Zurich over MQTT (FLEET_SIZE
 .PHONY: dev-alert-engine
 dev-alert-engine: ## Evaluate telemetry against geofences and the sudden-stop rule (alerts topic and table)
 	npm run dev:alert-engine
+
+.PHONY: dev-analytics-sink
+dev-analytics-sink: ## Copy telemetry.raw into ClickHouse for analytics
+	npm run dev:analytics-sink
 
 .PHONY: dev-gateway
 dev-gateway: ## Run the ingestion gateway on :8080
@@ -130,6 +138,10 @@ load-ingest: ## Load test Kafka -> TimescaleDB with 1M events and 2 writers (mak
 .PHONY: load-gateway
 load-gateway: ## Load test the ingest gateway with k6 for 30 s (run make dev-gateway first)
 	docker run --rm --network host -v "$(CURDIR)/tests/load:/load" grafana/k6:1.4.2 run /load/gateway.k6.js
+
+.PHONY: bench-analytics
+bench-analytics: ## Seed 50M fixes over 30 days in ClickHouse and time the dashboard queries
+	npm run bench:analytics -- --rows 50000000 --report .tmp/bench-analytics.md
 
 .PHONY: bench-geo
 bench-geo: ## Benchmark the geospatial queries on 100K seeded assets (make up first)

@@ -29,7 +29,7 @@ jobs:
         run: npm run build:web
 
   integration:
-    name: Integration (Redpanda + TimescaleDB + Redis + EMQX) and map smoke test
+    name: Integration (Redpanda, TimescaleDB, Redis, EMQX, ClickHouse) and map smoke test
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
@@ -38,6 +38,7 @@ jobs:
       REDIS_URL: redis://localhost:6379
       SCHEMA_REGISTRY_URL: http://localhost:18081
       MQTT_URL: mqtt://localhost:1883
+      CLICKHOUSE_URL: http://localhost:8123
       KAFKAJS_NO_PARTITIONER_WARNING: "1"
     steps:
       - uses: actions/checkout@v4
@@ -47,11 +48,13 @@ jobs:
           cache: npm
       - run: npm ci
       - name: Start dev stack
-        run: docker compose -f infra/compose/docker-compose.yml up -d --wait redpanda timescaledb redis emqx
+        run: docker compose -f infra/compose/docker-compose.yml up -d --wait redpanda timescaledb redis emqx clickhouse
       - run: npm run db:migrate
       - run: npm run kafka:topics
       - name: Register the telemetry schema (BACKWARD)
         run: npm run schema:register
+      - name: Create the ClickHouse analytics tables
+        run: npm run analytics:migrate
       - run: npm run test:integration
       - name: Install Chromium for the map smoke test
         run: npx playwright install --with-deps chromium
@@ -93,6 +96,10 @@ jobs:
         run: |
           npm run bench:geo -- --requests 1000 --assert-p99 100 --report .tmp/e2e/bench-geo.md
           cat .tmp/e2e/bench-geo.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Analytics over 30 days in ClickHouse (30M fixes, dashboard queries under 1 s)
+        run: |
+          npm run bench:analytics -- --rows 30000000 --assert-ms 1000 --report .tmp/e2e/bench-analytics.md
+          cat .tmp/e2e/bench-analytics.md >> "$GITHUB_STEP_SUMMARY"
       - name: Load test (Kafka to TimescaleDB, and the gateway with k6)
         run: |
           # The e2e writer would store the same events a second time; the test runs its own.
