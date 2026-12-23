@@ -1,8 +1,13 @@
 import { pino } from "pino";
+import { startServiceTelemetry } from "@majid/telemetry";
 import { createPool, PgOutboxStore } from "@majid/db";
 import { createKafka, ensureTopics } from "@majid/kafka";
 import { OutboxRelay } from "bayt-al-hikma/outbox";
+import { lazyCounter } from "@majid/telemetry";
 import { KafkaOutboxSink } from "./sink.ts";
+
+// First: spans and metrics (OTLP to the Collector when OTEL_EXPORTER_OTLP_ENDPOINT is set).
+const telemetry = startServiceTelemetry("majid-outbox-relay");
 
 const log = pino({ name: "outbox-relay" });
 const env = process.env;
@@ -21,6 +26,7 @@ await ensureTopics(kafka);
 const lockClient = await pool.connect();
 await lockClient.query("SELECT pg_advisory_lock(hashtext('majid_outbox_relay'))");
 
+const published = lazyCounter("@majid/outbox-relay", "majid.outbox.published", { description: "Outbox rows published to Kafka" });
 let committed = 0;
 let attempted = 0;
 const sink = new KafkaOutboxSink(kafka, {
@@ -37,7 +43,8 @@ await sink.connect();
 const relay = new OutboxRelay(new PgOutboxStore(pool), sink, {
   batchSize,
   hooks: {
-    afterPublish: () => {
+    afterPublish: (records) => {
+      published.add(records.length);
       committed += 1;
       if (crashAfterCommit && committed === crashAfterCommit) {
         log.warn({ batch: committed }, "crash injected after commit, before the database mark");
@@ -68,6 +75,7 @@ async function shutdown(signal: string) {
   await sink.disconnect().catch((e) => log.error(e));
   lockClient.release();
   await pool.end().catch((e) => log.error(e));
+  await telemetry.shutdown().catch(() => {});
   process.exit(0);
 }
 process.once("SIGINT", () => void shutdown("SIGINT"));

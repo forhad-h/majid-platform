@@ -1,5 +1,6 @@
 # Ibn Majid developer commands. Run `make help` for the list.
 COMPOSE := docker compose -f infra/compose/docker-compose.yml
+COMPOSE_OBS := $(COMPOSE) -f infra/compose/docker-compose.observability.yml
 FIXTURE := services/opensky-adapter/fixtures/states-sample.json
 
 # Load .env if present so make targets and services share settings.
@@ -78,6 +79,19 @@ dlq: ## List the telemetry DLQ (npm run dlq -- replay --error TEXT --yes to send
 .PHONY: edge-replay
 edge-replay: ## Merge two divergent edges' changes in both orders and show they converge (npm run edge-replay -- --asset KEY for a stored asset)
 	npm run edge-replay
+
+.PHONY: obs-up
+obs-up: ## Start the shared Collector + OpenObserve (UI :5080) and forward TimescaleDB, Redis and Redpanda logs to it
+	$(COMPOSE_OBS) up -d openobserve otel-collector
+	$(COMPOSE_OBS) up -d --wait redpanda timescaledb redis
+
+.PHONY: obs-down
+obs-down: ## Stop the telemetry stack (the dev stack keeps running, logging as before after make up)
+	$(COMPOSE_OBS) stop otel-collector openobserve
+
+.PHONY: obs-smoke
+obs-smoke: ## Send a traced fix through the gateway and writer and check the trace, metrics and database logs reach OpenObserve
+	npm run obs:smoke
 
 .PHONY: pki
 pki: ## Create a dev device CA, a gateway certificate, and a certificate and signing key for van-0001 in .tmp/pki

@@ -1,4 +1,5 @@
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest, type FastifyServerOptions } from "fastify";
+import { instrumentFastify } from "@majid/telemetry";
 import { parseSyncRequest, SyncRejected, type PgEdgeSync } from "@majid/edge-sync";
 import { z } from "zod";
 import { cellToChildren } from "bayt-al-hikma/h3";
@@ -44,6 +45,7 @@ const isoTime = z.iso.datetime({ offset: true }).transform((s) => new Date(s));
 
 export function buildQueryApi(opts: QueryApiOptions): FastifyInstance {
   const app = Fastify({ logger: opts.logger ?? false });
+  instrumentFastify(app, "@majid/query-api");
   const maxLimit = opts.maxLimit ?? 5000;
   const now = opts.now ?? (() => new Date());
   const cors = new Set(opts.corsOrigins ?? []);

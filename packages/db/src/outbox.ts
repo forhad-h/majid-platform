@@ -1,5 +1,6 @@
 import type pg from "pg";
 import type { OutboxRecord, OutboxStore } from "bayt-al-hikma/outbox";
+import { injectTraceContext } from "bayt-al-hikma/telemetry";
 
 /** Anything that runs a query: a pool, or a client inside a transaction. */
 export type Queryable = Pick<pg.Pool | pg.PoolClient, "query">;
@@ -42,7 +43,13 @@ export async function enqueueOutbox(db: Queryable, messages: readonly OutboxMess
       messages.map((m) => m.topic),
       messages.map((m) => m.key ?? null),
       messages.map((m) => (typeof m.payload === "string" ? m.payload : JSON.stringify(m.payload))),
-      messages.map((m) => JSON.stringify(m.headers ?? {})),
+      // The active trace (say, the API request that changed a geofence) rides along,
+      // so consumers of the event continue it.
+      messages.map((m) => {
+        const headers = { ...m.headers };
+        injectTraceContext(headers);
+        return JSON.stringify(headers);
+      }),
     ],
   );
 }
