@@ -25,9 +25,9 @@ Status key: ✅ done · 🔜 next · ⬜ planned
 | 08 | Retention, compression and analytics store | 2 | ✅ (archive to MinIO left) |
 | 09 | Geofences and real-time alerts | 2 | ✅ |
 | 10 | Gateway hardening: mTLS, device identity, shared idempotency | 1 | ✅ (MQTT side left) |
-| 11 | Edge agent: store-and-forward with signed telemetry | 3 | 🔜 |
+| 11 | Edge agent: store-and-forward with signed telemetry | 3 | ✅ (Node; Rust later) |
 | 12 | CRDT sync and merge replay | 3 | ⬜ |
-| 13 | Exactly-once: transactional outbox and DLQ replay | 4 | ⬜ |
+| 13 | Exactly-once: transactional outbox and DLQ replay | 4 | 🔜 |
 | 14 | Observability: traces, metrics, dashboards | 5 | ⬜ |
 | 15 | Kubernetes and infrastructure as code | 4 | ⬜ |
 | 16 | Multi-region active-active and failover | 4 | ⬜ |
@@ -230,7 +230,7 @@ integration test runs two replicas and covers each case. Device identity for MQT
 (EMQX certificates and topic ACLs) is still to do. See
 [ADR 0009](../docs/adr/0009-gateway-hardening.md).
 
-## 11 · Edge agent: store-and-forward with signed telemetry
+## 11 · Edge agent: store-and-forward with signed telemetry ✅
 
 **Builds:** an edge agent simulator (Node, later Rust) with a local durable buffer
 (72 hours), Ed25519 signing per device, batched upload on reconnect, signature
@@ -238,6 +238,19 @@ verification in the gateway.
 
 **Demo:** cut the network for 10 minutes; on reconnect the backlog lands in order and
 every fix verifies.
+
+**Delivered:** `services/edge-agent` (Node): records a fix a second from a simulated
+vehicle, signs it with the device's Ed25519 key (`bayt-al-hikma/signing`, new in
+0.7.0) and stores it in an SQLite buffer (synchronous WAL, 72 hours) before
+anything else; an uploader sends the backlog oldest first in batches over mTLS, with
+the sequence range as Idempotency-Key, and forgets a batch only once the gateway has
+it. Devices registered with a public key (`npm run devices -- add <id> --public-key
+...`; `scripts/dev-pki.sh device` makes the key) must sign every fix, and the gateway
+refuses the whole request if one doesn't verify. The integration test cuts the
+network for 10 minutes of fixes and checks all 600 land on Kafka in order, verify,
+and are stored once with their signatures. Plan 12 comes after plan 13 here, since
+exactly-once delivery is core and CRDT sync is not. See
+[ADR 0010](../docs/adr/0010-edge-agent.md).
 
 ## 12 · CRDT sync and merge replay
 

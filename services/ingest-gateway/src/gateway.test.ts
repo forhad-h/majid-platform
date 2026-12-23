@@ -4,6 +4,8 @@ import { buildGateway } from "./app.ts";
 import { MemoryIdempotencyStore } from "./idempotency.ts";
 import { MemoryRateLimiter } from "./rate-limit.ts";
 import type { Device } from "./devices.ts";
+import { generateSigningKeyPair, importSigningKey, signPositionEvent } from "bayt-al-hikma/signing";
+import type { TelemetryEvent } from "@majid/contracts";
 
 const fix = {
   source: "fleet-http",
@@ -234,5 +236,31 @@ describe("idempotency key length", () => {
     for (const m of sentMessages(send)) expect(decodeTelemetryMessage(m.value).ok).toBe(true);
     const tooLong = await app.inject({ method: "POST", url: "/v1/telemetry", payload: fix, headers: { "idempotency-key": "k".repeat(129) } });
     expect(tooLong.statusCode).toBe(400);
+  });
+});
+
+describe("signed devices", () => {
+  it("accepts fixes signed by the device's key and refuses the rest", async () => {
+    const pair = await generateSigningKeyPair();
+    const other = await generateSigningKeyPair();
+    const device: Device = { device_id: "edge-1", source: "edge", external_id: "edge-1", asset_type: "vehicle", status: "active", cert_fingerprint: null, rate_limit_rps: null, public_key: pair.publicKey };
+    const send = vi.fn(async () => []);
+    const app = buildGateway({ producer: { send }, idempotency: new MemoryIdempotencyStore(1000), devices: { get: async () => device }, peer: () => ({ cn: "edge-1", fingerprint: "AA" }) });
+    const fixOf = (i: number): TelemetryEvent => ({ schema_version: 1, event_id: `edge-1:${i}`, source: "edge", external_id: "edge-1", asset_type: "vehicle", ts: new Date(Date.UTC(2026, 11, 23, 10, 0, i)).toISOString(), lat: 47 + i / 1000, lon: 8 });
+    const key = await importSigningKey(pair.privateKey);
+    const good = await Promise.all([0, 1, 2].map(async (i) => signPositionEvent(fixOf(i), key)));
+
+    const ok = await app.inject({ method: "POST", url: "/v1/telemetry", payload: { events: good } });
+    expect(ok.statusCode).toBe(202);
+    const sent = decodeTelemetryMessage(sentMessages(send)[2]!.value);
+    expect(sent.ok && sent.event.signature).toBe(good[2]!.signature);
+
+    const wrongKey = await signPositionEvent(fixOf(3), await importSigningKey(other.privateKey));
+    const tampered = { ...good[1]!, lat: 1 };
+    const unsigned = fixOf(4);
+    const bad = await app.inject({ method: "POST", url: "/v1/telemetry", payload: { events: [good[0], wrongKey, tampered, unsigned] } });
+    expect(bad.statusCode).toBe(422);
+    expect(bad.json().detail).toBe("events.1.signature, events.2.signature, events.3.signature: does not verify with the device's key");
+    expect(send).toHaveBeenCalledTimes(1);
   });
 });

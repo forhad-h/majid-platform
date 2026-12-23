@@ -30,6 +30,7 @@
     "dev:live-gateway": "tsx services/live-gateway/src/main.ts",
     "dev:mqtt-bridge": "tsx services/mqtt-bridge/src/main.ts",
     "dev:fleet-sim": "tsx services/fleet-sim/src/main.ts",
+    "dev:edge-agent": "tsx services/edge-agent/src/main.ts",
     "dev:alert-engine": "tsx services/alert-engine/src/main.ts",
     "dev:analytics-sink": "tsx services/analytics-sink/src/main.ts",
     "fleet:check": "tsx tests/e2e/fleet-check.ts",
@@ -50,6 +51,6 @@
     "vitest": "^5.1.2"
   },
   "dependencies": {
-    "bayt-al-hikma": "https://github.com/forhad-h/bayt-al-hikma/releases/download/v0.3.0/bayt-al-hikma-0.3.0.tgz"
+    "bayt-al-hikma": "https://github.com/forhad-h/bayt-al-hikma/releases/download/v0.7.0/bayt-al-hikma-0.7.0.tgz"
   }
 }
