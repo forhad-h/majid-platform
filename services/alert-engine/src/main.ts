@@ -4,6 +4,7 @@ import { PgGeofenceStore } from "@majid/geofences";
 import { createKafka } from "@majid/kafka";
 import { loadConfig } from "./config.ts";
 import { AlertEngine } from "./engine.ts";
+import { PgAssetStateStore } from "./state-store.ts";
 
 const log = pino({ name: "alert-engine" });
 const config = loadConfig();
@@ -14,6 +15,7 @@ const engine = new AlertEngine({
   groupId: config.groupId,
   reloadMs: config.reloadMs,
   suddenStop: config.suddenStop,
+  stateStore: config.keepState ? new PgAssetStateStore(pool) : undefined,
   log,
   onAlerts: (alerts) => {
     for (const a of alerts) log.info({ kind: a.kind, asset: a.asset_key, geofence: a.geofence_name }, a.message);

@@ -1,7 +1,8 @@
-import { decodeTelemetryMessage, Topics, type TelemetryEvent } from "@majid/contracts";
+import { assetKey, decodeTelemetryMessage, Topics, type TelemetryEvent } from "@majid/contracts";
 import type { AlertEvent } from "@majid/geofences";
 import type { Consumer, Kafka, Producer } from "@majid/kafka";
 import { RuleEngine, type GeofenceSet, type SuddenStopRule } from "./rules.ts";
+import type { AssetStateStore } from "./state-store.ts";
 
 /** Where geofences come from and alerts go (PgGeofenceStore in production). */
 export interface AlertStore {
@@ -20,6 +21,14 @@ export interface AlertEngineOptions {
   suddenStop?: SuddenStopRule | null;
   partitionsConsumedConcurrently?: number;
   onAlerts?: (alerts: AlertEvent[]) => void;
+  /**
+   * Keeps per-asset state (geofences inside, recent speeds) across restarts and
+   * rebalances. Without it, a restart starts every asset afresh: an asset that
+   * left a geofence while the engine was down raises nothing.
+   */
+  stateStore?: AssetStateStore;
+  /** Saved state older than this is forgotten (default 7 days). */
+  stateTtlMs?: number;
   log?: { info(o: object, m?: string): void; warn(o: object, m?: string): void };
 }
 
@@ -29,6 +38,8 @@ export interface AlertEngineStats {
   stored: number;
   geofences: number;
   reloads: number;
+  /** Asset states brought back from the store. */
+  restored: number;
 }
 
 /**
@@ -38,12 +49,15 @@ export interface AlertEngineStats {
  * re-evaluates fixes rather than losing alerts.
  */
 export class AlertEngine {
-  readonly stats: AlertEngineStats = { fixes: 0, alerts: 0, stored: 0, geofences: 0, reloads: 0 };
+  readonly stats: AlertEngineStats = { fixes: 0, alerts: 0, stored: 0, geofences: 0, reloads: 0, restored: 0 };
   private readonly consumer: Consumer;
   private readonly producer: Producer;
   private rules!: RuleEngine;
   private version = "";
   private timer: NodeJS.Timeout | null = null;
+  /** Set on every group join: partitions may have moved here, so load their saved state first. */
+  private restoring: Promise<void> | null = null;
+  private needRestore = false;
 
   constructor(private readonly opts: AlertEngineOptions) {
     this.consumer = opts.kafka.consumer({ groupId: opts.groupId ?? "alert-engine", allowAutoTopicCreation: false });
@@ -68,6 +82,27 @@ export class AlertEngine {
     return true;
   }
 
+  /** Loads saved asset state into the rules (once per group join). */
+  private async restoreState(): Promise<void> {
+    const store = this.opts.stateStore;
+    if (!store) return;
+    const since = Date.now() - (this.opts.stateTtlMs ?? 7 * 86_400_000);
+    const saved = await store.load(since);
+    this.rules.restore(saved);
+    this.stats.restored += saved.length;
+    this.opts.log?.info({ assets: saved.length }, "asset state restored");
+  }
+
+  private async ensureRestored(): Promise<void> {
+    if (!this.needRestore) return this.restoring ?? undefined;
+    this.needRestore = false;
+    this.restoring = this.restoreState().catch((err) => {
+      this.needRestore = true;
+      throw err;
+    });
+    return this.restoring;
+  }
+
   /** Evaluates decoded fixes in order (exposed for tests). */
   evaluate(events: TelemetryEvent[]): AlertEvent[] {
     const out: AlertEvent[] = [];
@@ -77,6 +112,11 @@ export class AlertEngine {
 
   async start(): Promise<void> {
     await this.reload(true);
+    if (this.opts.stateStore) {
+      const pruned = await this.opts.stateStore.prune(Date.now() - (this.opts.stateTtlMs ?? 7 * 86_400_000));
+      if (pruned > 0) this.opts.log?.info({ pruned }, "forgot assets not seen for a week");
+      this.consumer.on(this.consumer.events.GROUP_JOIN, () => (this.needRestore = true));
+    }
     await this.producer.connect();
     await this.consumer.connect();
     await this.consumer.subscribe({ topic: Topics.TelemetryRaw, fromBeginning: this.opts.fromBeginning ?? false });
@@ -88,6 +128,7 @@ export class AlertEngine {
       eachBatchAutoResolve: false,
       eachBatch: async ({ batch, resolveOffset, heartbeat, commitOffsetsIfNecessary, isRunning, isStale }) => {
         if (!isRunning() || isStale() || batch.messages.length === 0) return;
+        await this.ensureRestored();
         const events: TelemetryEvent[] = [];
         for (const m of batch.messages) {
           const r = decodeTelemetryMessage(m.value);
@@ -104,6 +145,10 @@ export class AlertEngine {
           });
           this.opts.onAlerts?.(alerts);
         }
+        // After the alerts are stored and published, before the offset: a crash
+        // before this re-evaluates the batch (same alert ids, stored once); after
+        // it, the fixes are older than the saved state and change nothing.
+        if (this.opts.stateStore) await this.opts.stateStore.save(this.rules.snapshot(new Set(events.map(assetKey))));
         resolveOffset(batch.lastOffset());
         await commitOffsetsIfNecessary();
         await heartbeat();

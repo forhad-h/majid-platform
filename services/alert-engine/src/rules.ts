@@ -19,6 +19,15 @@ export interface GeofenceSet {
   readonly rules: ReadonlyMap<string, GeofenceRules>;
 }
 
+/** One asset's state as it is saved between restarts. */
+export interface SavedAssetState {
+  asset_key: string;
+  ts_ms: number;
+  inside: string[];
+  speeds: { tsMs: number; mps: number }[];
+  stopped: boolean;
+}
+
 interface AssetState {
   tsMs: number;
   inside: Set<string>;
@@ -33,7 +42,7 @@ interface AssetState {
  *
  * - Enter/exit: an alert when an asset's set of containing geofences changes
  *   between two consecutive fixes. The first fix seen for an asset only sets its
- *   state (after a restart, assets already inside raise nothing).
+ *   state; `restore` brings back saved state, so a restart carries on instead.
  * - Sudden stop: speed was at least `fromMps` and is now at most `toMps`, within
  *   `withinS` seconds; once per stop.
  * - Fixes older than the asset's last one are ignored (state is per asset, and
@@ -64,6 +73,31 @@ export class RuleEngine {
 
   get trackedAssets(): number {
     return this.assets.size;
+  }
+
+  /** Brings back saved state (after a restart or a rebalance); geofences no longer active are dropped. */
+  restore(saved: readonly SavedAssetState[]): void {
+    const ids = new Set(this.set.geofences.map((g) => g.id));
+    for (const s of saved) {
+      const cur = this.assets.get(s.asset_key);
+      if (cur && cur.tsMs >= s.ts_ms) continue; // what we hold is newer
+      this.assets.set(s.asset_key, {
+        tsMs: s.ts_ms,
+        inside: new Set(s.inside.filter((id) => ids.has(id))),
+        speeds: s.speeds.map((x) => ({ ...x })),
+        stopped: s.stopped,
+      });
+    }
+  }
+
+  /** The state of some assets, to save. */
+  snapshot(keys: Iterable<string>): SavedAssetState[] {
+    const out: SavedAssetState[] = [];
+    for (const key of keys) {
+      const s = this.assets.get(key);
+      if (s) out.push({ asset_key: key, ts_ms: s.tsMs, inside: [...s.inside], speeds: s.speeds.map((x) => ({ ...x })), stopped: s.stopped });
+    }
+    return out;
   }
 
   evaluate(e: TelemetryEvent): AlertEvent[] {
