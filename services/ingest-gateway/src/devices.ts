@@ -1,5 +1,6 @@
 import { Topics } from "@majid/contracts";
-import { enqueueOutbox, stateChange, withTransaction, type Pool } from "@majid/db";
+import { createHash } from "node:crypto";
+import { appendAudit, enqueueOutbox, stateChange, withTransaction, type Pool } from "@majid/db";
 
 export interface Device {
   device_id: string;
@@ -17,6 +18,19 @@ export interface DeviceRegistry {
   get(deviceId: string): Promise<Device | null>;
 }
 
+/** What the audit log keeps of a device: its identity and policy, and a digest of its key. */
+function auditDetails(d: Device): Record<string, unknown> {
+  return {
+    source: d.source,
+    external_id: d.external_id,
+    asset_type: d.asset_type,
+    status: d.status,
+    cert_fingerprint: d.cert_fingerprint,
+    rate_limit_rps: d.rate_limit_rps,
+    public_key_sha256: d.public_key ? createHash("sha256").update(d.public_key).digest("hex") : null,
+  };
+}
+
 /** The `devices` table, with a short cache so a busy device costs no query per request. */
 export class PgDeviceRegistry implements DeviceRegistry {
   private readonly cache = new Map<string, { device: Device | null; until: number }>();
@@ -25,6 +39,8 @@ export class PgDeviceRegistry implements DeviceRegistry {
     private readonly pool: Pool,
     private readonly cacheMs = 30_000,
     private readonly now: () => number = Date.now,
+    /** Who makes changes through this registry, for the audit log (the CLI passes `cli:<user>`). */
+    private readonly actor = "system",
   ) {}
 
   async get(deviceId: string): Promise<Device | null> {
@@ -41,9 +57,13 @@ export class PgDeviceRegistry implements DeviceRegistry {
     return device;
   }
 
-  /** Registry changes also write a `state.changes` event to the outbox, in the same transaction. */
+  /**
+   * Registry changes also write a `state.changes` event to the outbox and a row to
+   * the tamper-evident audit log, all in the same transaction.
+   */
   async upsert(d: Omit<Device, "status"> & { status?: Device["status"] }): Promise<Device> {
     const device = await withTransaction(this.pool, async (client) => {
+      const before = await client.query<Device>("SELECT status FROM devices WHERE device_id = $1 FOR UPDATE", [d.device_id]);
       const r = await client.query<Device>(
         `INSERT INTO devices (device_id, source, external_id, asset_type, status, cert_fingerprint, rate_limit_rps, public_key)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
@@ -64,6 +84,13 @@ export class PgDeviceRegistry implements DeviceRegistry {
       );
       const saved = r.rows[0]!;
       await enqueueOutbox(client, [stateChange(Topics.StateChanges, "device.upserted", `device:${saved.device_id}`, saved)]);
+      await appendAudit(client, {
+        actor: this.actor,
+        action: before.rows[0] ? "device.updated" : "device.registered",
+        resourceType: "device",
+        resourceId: saved.device_id,
+        details: auditDetails(saved),
+      });
       return saved;
     });
     this.cache.delete(d.device_id);
@@ -72,8 +99,16 @@ export class PgDeviceRegistry implements DeviceRegistry {
 
   async setStatus(deviceId: string, status: Device["status"]): Promise<boolean> {
     const changed = await withTransaction(this.pool, async (client) => {
-      const r = await client.query("UPDATE devices SET status = $2, updated_at = NOW() WHERE device_id = $1", [deviceId, status]);
-      if ((r.rowCount ?? 0) === 0) return false;
+      const before = await client.query<{ status: Device["status"] }>("SELECT status FROM devices WHERE device_id = $1 FOR UPDATE", [deviceId]);
+      if (!before.rows[0]) return false;
+      await client.query("UPDATE devices SET status = $2, updated_at = NOW() WHERE device_id = $1", [deviceId, status]);
+      await appendAudit(client, {
+        actor: this.actor,
+        action: status === "revoked" ? "device.revoked" : "device.reactivated",
+        resourceType: "device",
+        resourceId: deviceId,
+        details: { status, previous_status: before.rows[0].status },
+      });
       await enqueueOutbox(client, [
         stateChange(Topics.StateChanges, "device.status_changed", `device:${deviceId}`, { device_id: deviceId, status }),
       ]);
