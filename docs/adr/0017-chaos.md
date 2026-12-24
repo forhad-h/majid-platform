@@ -54,7 +54,10 @@ there.
    kills the writer and checks every accepted fix is stored; broker-partition cuts
    the gateway off from Redpanda for 30 s and checks `/readyz` reports it,
    publishes are refused at once with 503 (so devices fail over) and the gateway is
-   ready again within 60 s, with fixes before and after stored.
+   ready again within 60 s, with fixes before and after stored. First CI run
+   (Chaos Mesh 2.8.10, now pinned): 60 of 60 fixes stored across the writer kill;
+   the lost broker reported after 2.6 s, publishes refused in 20 ms, ready again
+   24 s after the partition ended.
 
 ## Consequences
 

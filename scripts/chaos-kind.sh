@@ -16,8 +16,8 @@ cd "$(dirname "$0")/.."
 
 CLUSTER=${KIND_CLUSTER:-majid}
 RELEASE=majid # the experiments select app.kubernetes.io/instance=majid
-# Empty installs the chart repository's current release; set it to pin one.
-CHAOS_MESH_VERSION=${CHAOS_MESH_VERSION:-}
+# The chart version CI passed with; CHAOS_MESH_VERSION= (empty) takes the newest.
+CHAOS_MESH_VERSION=${CHAOS_MESH_VERSION-2.8.10}
 OUT=.tmp/chaos-kind
 mkdir -p "$OUT"
 kubectl config use-context "kind-$CLUSTER" >/dev/null
