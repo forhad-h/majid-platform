@@ -93,6 +93,27 @@ obs-down: ## Stop the telemetry stack (the dev stack keeps running, logging as b
 obs-smoke: ## Send a traced fix through the gateway and writer and check the trace, metrics and database logs reach OpenObserve
 	npm run obs:smoke
 
+.PHONY: images
+images: ## Build the services image and the map image (plan 15)
+	docker build -t majid-services:dev .
+	docker build -f deploy/docker/web.Dockerfile -t majid-web:dev .
+
+.PHONY: kind-up
+kind-up: ## Create the local kind cluster
+	kind get clusters | grep -qx majid || kind create cluster --name majid --config deploy/kind/cluster.yaml
+
+.PHONY: kind-demo
+kind-demo: ## Build the images, helm install on kind, and send one fix from the gateway to the query API
+	scripts/kind-demo.sh
+
+.PHONY: kind-down
+kind-down: ## Delete the local kind cluster
+	kind delete cluster --name majid
+
+.PHONY: deploy-check
+deploy-check: ## Lint and validate the Helm chart, Kustomize overlays, Argo CD apps and Terraform (needs helm, kubectl, kubeconform)
+	scripts/deploy-check.sh
+
 .PHONY: pki
 pki: ## Create a dev device CA, a gateway certificate, and a certificate and signing key for van-0001 in .tmp/pki
 	scripts/dev-pki.sh init

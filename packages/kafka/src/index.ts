@@ -14,6 +14,8 @@ export function createKafka(clientId: string, overrides: Partial<KafkaConfig> = 
   return new Kafka({
     clientId,
     brokers: brokersFromEnv(),
+    // KAFKA_SSL=true for brokers that only take TLS, such as MSK (deploy/terraform/aws).
+    ...(process.env.KAFKA_SSL === "true" ? { ssl: true } : {}),
     logLevel: logLevel.WARN,
     retry: { initialRetryTime: 300, retries: 8 },
     ...overrides,

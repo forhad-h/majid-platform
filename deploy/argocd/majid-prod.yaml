@@ -1,0 +1,18 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: majid-prod
+  namespace: argocd
+spec:
+  project: majid
+  source:
+    repoURL: https://github.com/forhad-h/majid-platform.git
+    targetRevision: prod
+    path: deploy/kustomize/overlays/prod
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: majid
+  # No automated sync: production changes go out when someone presses Sync.
+  syncPolicy:
+    syncOptions:
+      - CreateNamespace=true

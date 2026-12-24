@@ -1,0 +1,93 @@
+{{- $root := . }}
+{{- range $name, $svc := .Values.services }}
+{{- if $svc.enabled }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $root.Release.Name }}-{{ $name }}
+  labels:
+    {{- include "majid.labels" $root | nindent 4 }}
+    app.kubernetes.io/name: {{ $name }}
+spec:
+  replicas: {{ $svc.replicas | default 1 }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ $root.Release.Name }}
+      app.kubernetes.io/name: {{ $name }}
+  template:
+    metadata:
+      labels:
+        {{- include "majid.labels" $root | nindent 8 }}
+        app.kubernetes.io/name: {{ $name }}
+      {{- with (include "majid.podAnnotations" $root) }}
+      annotations:
+        {{- . | nindent 8 }}
+      {{- end }}
+    spec:
+      {{- with $root.Values.imagePullSecrets }}
+      imagePullSecrets: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+      initContainers:
+        # Start only once the setup job has migrated the database and made the topics.
+        - name: wait-for-database
+          image: {{ include "majid.image" $root }}
+          imagePullPolicy: {{ $root.Values.image.pullPolicy }}
+          {{- include "majid.run" (dict "root" $root "script" "packages/db/src/cli/wait.ts") | nindent 10 }}
+          env: {{- include "majid.env" $root | nindent 12 }}
+        - name: wait-for-topics
+          image: {{ include "majid.image" $root }}
+          imagePullPolicy: {{ $root.Values.image.pullPolicy }}
+          {{- include "majid.run" (dict "root" $root "script" "packages/kafka/src/cli/wait-topics.ts") | nindent 10 }}
+          env: {{- include "majid.env" $root | nindent 12 }}
+      containers:
+        - name: {{ $name }}
+          image: {{ include "majid.image" $root }}
+          imagePullPolicy: {{ $root.Values.image.pullPolicy }}
+          {{- include "majid.run" (dict "root" $root "script" $svc.main) | nindent 10 }}
+          env:
+            {{- include "majid.env" $root | nindent 12 }}
+            {{- range $k, $v := $svc.env }}
+            - name: {{ $k }}
+              value: {{ $v | quote }}
+            {{- end }}
+          {{- if $svc.port }}
+          ports:
+            - name: http
+              containerPort: {{ $svc.port }}
+          readinessProbe:
+            httpGet:
+              path: {{ $svc.health | default "/healthz" }}
+              port: http
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 30
+            periodSeconds: 10
+          {{- end }}
+          resources: {{- toYaml ($svc.resources | default $root.Values.resources) | nindent 12 }}
+{{- if $svc.port }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $root.Release.Name }}-{{ $name }}
+  labels:
+    {{- include "majid.labels" $root | nindent 4 }}
+    app.kubernetes.io/name: {{ $name }}
+spec:
+  selector:
+    app.kubernetes.io/instance: {{ $root.Release.Name }}
+    app.kubernetes.io/name: {{ $name }}
+  ports:
+    - name: http
+      port: {{ $svc.port }}
+      targetPort: http
+{{- end }}
+{{- end }}
+{{- end }}

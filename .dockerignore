@@ -1,0 +1,14 @@
+**/node_modules
+.git
+.tmp
+web/dist
+**/*.test.ts
+tests
+docs
+design
+edge
+infra
+deploy/helm
+deploy/kustomize
+deploy/terraform
+deploy/argocd

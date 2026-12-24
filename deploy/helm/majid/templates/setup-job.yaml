@@ -1,0 +1,43 @@
+{{- if .Values.setup.enabled }}
+# Migrations, topics, schema registration and ClickHouse tables. Each step is safe
+# to repeat and waits for its store, so the job can start alongside the stores.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ .Release.Name }}-setup-{{ .Release.Revision }}
+  labels: {{- include "majid.labels" . | nindent 4 }}
+spec:
+  backoffLimit: 10
+  ttlSecondsAfterFinished: 3600
+  template:
+    metadata:
+      labels:
+        {{- include "majid.labels" . | nindent 8 }}
+        app.kubernetes.io/name: setup
+      {{- with (include "majid.podAnnotations" .) }}
+      annotations:
+        {{- . | nindent 8 }}
+      {{- end }}
+    spec:
+      restartPolicy: OnFailure
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+      containers:
+        - name: setup
+          image: {{ include "majid.image" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command: ["sh", "-c"]
+          args:
+            - |
+              set -e
+              {{- if .Values.secrets.vault.enabled }}
+              . /vault/secrets/env
+              {{- end }}
+              step() { until node --import tsx "$1"; do echo "retrying $1"; sleep 3; done; }
+              step packages/db/src/cli/migrate.ts
+              step packages/kafka/src/cli/create-topics.ts
+              step packages/kafka/src/cli/register-schemas.ts
+              step packages/analytics/src/cli/migrate.ts
+          env: {{- include "majid.env" . | nindent 12 }}
+{{- end }}

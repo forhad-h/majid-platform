@@ -1,0 +1,58 @@
+# Production: data stores outside the chart (Terraform outputs in
+# deploy/terraform/aws), secrets from Vault, images from the registry.
+image:
+  repository: ghcr.io/forhad-h/majid-services
+  tag: "0.1.0"
+webImage:
+  repository: ghcr.io/forhad-h/majid-web
+  tag: "0.1.0"
+
+infra:
+  enabled: false
+external:
+  # Fill from `terraform output` (msk_bootstrap_brokers, redis_url); TimescaleDB,
+  # ClickHouse and the schema registry run as managed or separately operated services.
+  kafkaBrokers: REPLACE_WITH_MSK_BOOTSTRAP_BROKERS
+  schemaRegistryUrl: http://schema-registry.data.svc:8081
+  redisUrl: REPLACE_WITH_ELASTICACHE_URL
+  clickhouseUrl: http://clickhouse.data.svc:8123
+  mqttUrl: mqtt://emqx.data.svc:1883
+
+secrets:
+  vault:
+    enabled: true
+    role: majid
+    path: secret/data/majid/prod
+
+otel:
+  endpoint: http://otel-collector.observability.svc:4318
+
+config:
+  KAFKA_SSL: "true"
+  LOG_LEVEL: info
+  H3_RESOLUTION: "8"
+  TELEMETRY_ENCODING: protobuf
+  POSITION_STORE: redis
+  GATEWAY_IDEMPOTENCY: redis
+  GATEWAY_RATE_LIMIT_RPS: "50"
+
+services:
+  ingest-gateway: { replicas: 3 }
+  query-api: { replicas: 3 }
+  live-gateway: { replicas: 2 }
+  telemetry-writer: { replicas: 3 }
+  position-cache: { replicas: 2 }
+  outbox-relay: { replicas: 2 }
+  mqtt-bridge: { enabled: true, replicas: 2 }
+
+resources:
+  requests:
+    cpu: 250m
+    memory: 256Mi
+  limits:
+    memory: 1Gi
+
+ingress:
+  enabled: true
+  className: nginx
+  host: majid.example.com

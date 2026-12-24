@@ -1,0 +1,161 @@
+# Ibn Majid on Kubernetes (plan 15). The defaults run everything in the cluster,
+# data stores included, for kind and other dev clusters:
+#   helm install majid deploy/helm/majid --wait
+# For a real environment, turn `infra.enabled` off and point `external` at managed
+# or separately operated stores (see deploy/kustomize/overlays/prod).
+
+image:
+  repository: majid-services
+  tag: dev
+  pullPolicy: IfNotPresent
+
+webImage:
+  repository: majid-web
+  tag: dev
+  pullPolicy: IfNotPresent
+
+imagePullSecrets: []
+
+# Common settings for every service (plain environment variables).
+config:
+  LOG_LEVEL: info
+  H3_RESOLUTION: "8"
+  TELEMETRY_ENCODING: protobuf
+  POSITION_STORE: redis
+  GATEWAY_IDEMPOTENCY: redis
+  GATEWAY_RATE_LIMIT_RPS: "0"
+
+# OpenTelemetry: set to the Collector's OTLP/HTTP address to export traces and metrics.
+otel:
+  endpoint: ""
+
+# Where the data stores are when infra.enabled is false.
+external:
+  kafkaBrokers: ""
+  schemaRegistryUrl: ""
+  redisUrl: ""
+  clickhouseUrl: ""
+  mqttUrl: ""
+
+# Secrets: DATABASE_URL and CLICKHOUSE_PASSWORD.
+secrets:
+  # An existing Secret with keys DATABASE_URL and CLICKHOUSE_PASSWORD. Empty: the
+  # chart makes one from `dev` (in-cluster stores only).
+  existingSecret: ""
+  dev:
+    databaseUrl: postgres://majid:majid@majid-timescaledb:5432/majid
+    clickhousePassword: majid
+  # Vault Agent injection instead of a Secret: the agent writes the same two values
+  # as `export` lines to /vault/secrets/env, which every container sources at start.
+  vault:
+    enabled: false
+    role: majid
+    path: secret/data/majid
+    # Any extra vault.hashicorp.com annotations.
+    annotations: {}
+
+# One Deployment per service; `port` also makes a Service.
+services:
+  ingest-gateway:
+    enabled: true
+    replicas: 1
+    main: services/ingest-gateway/src/main.ts
+    port: 8080
+    health: /readyz
+    env: {}
+  telemetry-writer:
+    enabled: true
+    replicas: 1
+    main: services/telemetry-writer/src/main.ts
+    env: {}
+  position-cache:
+    enabled: true
+    replicas: 1
+    main: services/position-cache/src/main.ts
+    env: {}
+  query-api:
+    enabled: true
+    replicas: 1
+    main: services/query-api/src/main.ts
+    port: 8090
+    health: /readyz
+    env: {}
+  live-gateway:
+    enabled: true
+    replicas: 1
+    main: services/live-gateway/src/main.ts
+    port: 8091
+    health: /healthz
+    env: {}
+  alert-engine:
+    enabled: true
+    replicas: 1
+    main: services/alert-engine/src/main.ts
+    env: {}
+  analytics-sink:
+    enabled: true
+    replicas: 1
+    main: services/analytics-sink/src/main.ts
+    env: {}
+  outbox-relay:
+    # One active relay: extra replicas wait on its advisory lock as standbys.
+    enabled: true
+    replicas: 1
+    main: services/outbox-relay/src/main.ts
+    env: {}
+  mqtt-bridge:
+    # Needs MQTT (infra.emqx or external.mqttUrl).
+    enabled: false
+    replicas: 1
+    main: services/mqtt-bridge/src/main.ts
+    env: {}
+  opensky-adapter:
+    # Live OpenSky needs internet access; OPENSKY_FIXTURE replays a recorded sample.
+    enabled: false
+    replicas: 1
+    main: services/opensky-adapter/src/main.ts
+    env:
+      OPENSKY_FIXTURE: services/opensky-adapter/fixtures/states-sample.json
+
+resources:
+  requests:
+    cpu: 50m
+    memory: 128Mi
+  limits:
+    memory: 512Mi
+
+# The map (nginx), forwarding /api and /live to the query API and live gateway.
+web:
+  enabled: true
+  replicas: 1
+  port: 8080
+
+ingress:
+  enabled: false
+  className: ""
+  host: majid.localhost
+
+# Migrations, topics, schema registration and ClickHouse tables, run once per
+# install or upgrade. Services wait in an init container until it has run.
+setup:
+  enabled: true
+
+# In-cluster data stores for development. Single replicas, no backups.
+infra:
+  enabled: true
+  persistence:
+    enabled: false
+    size: 5Gi
+    storageClass: ""
+  redpanda:
+    image: redpandadata/redpanda:v24.2.7
+    memory: 1G
+  timescaledb:
+    image: timescale/timescaledb-ha:pg16
+  redis:
+    image: redis:7.4-alpine
+  clickhouse:
+    image: clickhouse/clickhouse-server:24.8
+  emqx:
+    enabled: false
+    image: emqx/emqx:5.8.6

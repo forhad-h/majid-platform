@@ -1,0 +1,6 @@
+# Local cluster for plan 15's demo: `make kind-up`, then `make kind-demo`.
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+name: majid
+nodes:
+  - role: control-plane

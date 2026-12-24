@@ -53,3 +53,11 @@ secrets/
 
 # Local scratch
 .tmp/
+
+# Terraform
+.terraform/
+.terraform.lock.hcl
+*.tfstate
+*.tfstate.*
+*.tfvars
+!*.tfvars.example

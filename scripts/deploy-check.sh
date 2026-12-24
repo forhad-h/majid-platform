@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# Plan 15: checks the deployment files without a cluster. The Helm chart lints and
+# renders (default, Vault and no-infra settings); every rendered manifest, the
+# Kustomize overlays and the Argo CD apps validate against the Kubernetes schemas
+# (kubeconform); the Terraform is formatted and valid (skipped if terraform or the
+# provider registry is missing).
+set -euo pipefail
+cd "$(dirname "$0")/.."
+CRDS='https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json'
+conform() { kubeconform -strict -summary -schema-location default -schema-location "$CRDS" "$@"; }
+
+helm lint deploy/helm/majid
+helm template majid deploy/helm/majid | conform -
+helm template majid deploy/helm/majid --set secrets.vault.enabled=true | conform -
+helm template majid deploy/helm/majid -f deploy/kustomize/overlays/prod/values.yaml | conform -
+for overlay in dev prod; do
+  kubectl kustomize --enable-helm deploy/kustomize/overlays/$overlay | conform -
+done
+conform deploy/argocd/*.yaml
+
+if command -v terraform >/dev/null; then
+  terraform -chdir=deploy/terraform/aws fmt -check -recursive
+  terraform -chdir=deploy/terraform/aws init -backend=false -input=false >/dev/null
+  terraform -chdir=deploy/terraform/aws validate
+else
+  echo "deploy check: terraform not installed, skipped"
+fi
+echo "deploy check: ok"

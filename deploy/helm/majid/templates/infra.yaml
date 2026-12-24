@@ -1,0 +1,110 @@
+{{- /* In-cluster data stores for development (infra.enabled). */ -}}
+{{- if .Values.infra.enabled }}
+{{- $root := . }}
+{{- $stores := list
+  (dict "name" "redpanda" "image" .Values.infra.redpanda.image "ports" (list 9092 8081) "mount" "/var/lib/redpanda/data" "memory" "1536Mi"
+    "args" (list "redpanda" "start" "--mode=dev-container" "--smp=1" (printf "--memory=%s" .Values.infra.redpanda.memory) "--overprovisioned"
+      "--kafka-addr=internal://0.0.0.0:9092" (printf "--advertise-kafka-addr=internal://%s-redpanda:9092" .Release.Name)
+      "--schema-registry-addr=internal://0.0.0.0:8081" "--set" "redpanda.auto_create_topics_enabled=false")
+    "probe" (dict "tcpSocket" (dict "port" 9092)))
+  (dict "name" "timescaledb" "image" .Values.infra.timescaledb.image "ports" (list 5432) "mount" "/home/postgres/pgdata" "memory" "1Gi"
+    "env" (dict "POSTGRES_USER" "majid" "POSTGRES_PASSWORD" "majid" "POSTGRES_DB" "majid")
+    "probe" (dict "exec" (dict "command" (list "pg_isready" "-U" "majid" "-d" "majid"))))
+  (dict "name" "redis" "image" .Values.infra.redis.image "ports" (list 6379) "memory" "256Mi"
+    "args" (list "redis-server" "--save" "" "--appendonly" "no")
+    "probe" (dict "exec" (dict "command" (list "redis-cli" "ping"))))
+  (dict "name" "clickhouse" "image" .Values.infra.clickhouse.image "ports" (list 8123) "mount" "/var/lib/clickhouse" "memory" "1Gi"
+    "env" (dict "CLICKHOUSE_DB" "majid" "CLICKHOUSE_USER" "majid" "CLICKHOUSE_PASSWORD" "majid" "CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT" "1")
+    "probe" (dict "httpGet" (dict "path" "/ping" "port" 8123)))
+}}
+{{- if .Values.infra.emqx.enabled }}
+{{- $stores = append $stores (dict "name" "emqx" "image" .Values.infra.emqx.image "ports" (list 1883) "memory" "512Mi"
+    "probe" (dict "tcpSocket" (dict "port" 1883))) }}
+{{- end }}
+{{- range $s := $stores }}
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ $root.Release.Name }}-{{ $s.name }}
+  labels:
+    {{- include "majid.labels" $root | nindent 4 }}
+    app.kubernetes.io/name: {{ $s.name }}
+spec:
+  serviceName: {{ $root.Release.Name }}-{{ $s.name }}
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ $root.Release.Name }}
+      app.kubernetes.io/name: {{ $s.name }}
+  template:
+    metadata:
+      labels:
+        {{- include "majid.labels" $root | nindent 8 }}
+        app.kubernetes.io/name: {{ $s.name }}
+    spec:
+      containers:
+        - name: {{ $s.name }}
+          image: {{ $s.image }}
+          {{- with $s.args }}
+          args: {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with $s.env }}
+          env:
+            {{- range $k, $v := . }}
+            - name: {{ $k }}
+              value: {{ $v | quote }}
+            {{- end }}
+          {{- end }}
+          ports:
+            {{- range $p := $s.ports }}
+            - containerPort: {{ $p }}
+            {{- end }}
+          readinessProbe:
+            {{- toYaml $s.probe | nindent 12 }}
+            periodSeconds: 5
+          resources:
+            requests: { cpu: 100m, memory: {{ $s.memory }} }
+            limits: { memory: {{ $s.memory }} }
+          {{- if $s.mount }}
+          volumeMounts:
+            - name: data
+              mountPath: {{ $s.mount }}
+          {{- end }}
+      {{- if and $s.mount (not $root.Values.infra.persistence.enabled) }}
+      volumes:
+        - name: data
+          emptyDir: {}
+      {{- end }}
+  {{- if and $s.mount $root.Values.infra.persistence.enabled }}
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        {{- with $root.Values.infra.persistence.storageClass }}
+        storageClassName: {{ . }}
+        {{- end }}
+        resources:
+          requests:
+            storage: {{ $root.Values.infra.persistence.size }}
+  {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $root.Release.Name }}-{{ $s.name }}
+  labels:
+    {{- include "majid.labels" $root | nindent 4 }}
+    app.kubernetes.io/name: {{ $s.name }}
+spec:
+  selector:
+    app.kubernetes.io/instance: {{ $root.Release.Name }}
+    app.kubernetes.io/name: {{ $s.name }}
+  ports:
+    {{- range $p := $s.ports }}
+    - name: p{{ $p }}
+      port: {{ $p }}
+    {{- end }}
+{{- end }}
+{{- end }}

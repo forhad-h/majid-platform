@@ -79,6 +79,16 @@ curl 'localhost:8090/v1/assets/opensky-sim:5ab001/history'                     #
 `make test` runs unit tests; `make test-integration` runs the end-to-end tests
 against the dev stack; `make e2e-map` checks the running map in headless Chromium. `make help` lists everything.
 
+On Kubernetes (needs kind, helm and kubectl):
+
+```bash
+make kind-up kind-demo   # build images, helm install on kind, one fix through gateway and query API
+```
+
+The chart is in `deploy/helm/majid`, overlays for dev and prod in
+`deploy/kustomize`, Terraform for AWS in `deploy/terraform/aws` and Argo CD apps in
+`deploy/argocd` ([ADR 0014](docs/adr/0014-kubernetes.md)).
+
 ### Layout
 
 ```
@@ -95,7 +105,8 @@ services/live-gateway      WebSocket push of position changes per viewport (/v1/
 web/                       live map: React, MapLibre GL, deck.gl
 db/migrations          SQL migrations (schema from section 8)
 tests/bench            geospatial query benchmark
-infra/compose          dev stack
+infra/compose          dev stack (and the shared telemetry stack, make obs-up)
+deploy/                images, Helm chart, Kustomize overlays, Terraform, Argo CD, kind
 edge/                  edge agents (later plans)
 design/, docs/         roadmap and ADRs
 ```

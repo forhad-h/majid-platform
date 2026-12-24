@@ -1,0 +1,6 @@
+# Development: everything in the cluster, data stores included; the OpenSky
+# adapter replays its recorded sample (no internet needed).
+image: { tag: dev }
+webImage: { tag: dev }
+services:
+  opensky-adapter: { enabled: true }
