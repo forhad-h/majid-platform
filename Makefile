@@ -84,10 +84,15 @@ edge-replay: ## Merge two divergent edges' changes in both orders and show they 
 obs-up: ## Start the shared Collector + OpenObserve (UI :5080) and forward TimescaleDB, Redis and Redpanda logs to it
 	$(COMPOSE_OBS) up -d openobserve otel-collector
 	$(COMPOSE_OBS) up -d --wait redpanda timescaledb redis
+	@echo "OpenObserve: http://localhost:5080 (admin@majid.local / Majid-dev-2026!); make obs-dashboards adds the overview dashboard"
 
 .PHONY: obs-down
 obs-down: ## Stop the telemetry stack (the dev stack keeps running, logging as before after make up)
 	$(COMPOSE_OBS) stop otel-collector openobserve
+
+.PHONY: obs-dashboards
+obs-dashboards: ## Import the OpenObserve dashboards in infra/observability/dashboards (and check every panel's query)
+	OPENOBSERVE_USER=admin@majid.local OPENOBSERVE_PASSWORD='Majid-dev-2026!' node node_modules/bayt-al-hikma/infra/observability/dashboards.mjs infra/observability/dashboards --verify
 
 .PHONY: obs-smoke
 obs-smoke: ## Send a traced fix through the gateway and writer and check the trace, metrics and database logs reach OpenObserve

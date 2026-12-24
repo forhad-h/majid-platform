@@ -60,6 +60,7 @@ jobs:
         run: |
           make obs-up
           npm run obs:smoke
+          make obs-dashboards
       - name: Install Chromium for the map smoke test
         run: npx playwright install --with-deps chromium
       - name: Start the slice, position cache, APIs and map
