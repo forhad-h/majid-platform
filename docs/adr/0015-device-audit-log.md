@@ -1,0 +1,38 @@
+# ADR 0015: A tamper-evident audit log of device changes
+
+Date: 2026-12-24 · Status: accepted
+
+## Context
+
+Since plan 10 the device registry decides which certificates may send telemetry,
+and since plan 11 which keys sign it. Registering, changing, revoking or
+re-activating a device is the most sensitive change an operator makes, and nothing
+recorded who made it. bayt-al-hikma 0.9.0 has a hash-chained audit log, which
+al-Idrisi already uses.
+
+## Decisions
+
+1. **One `audit_log` table, append-only** (migration 0008): who (`actor`), what
+   (`action`), on what (`resource_type`, `resource_id`), `details`, and each row's
+   `prev_hash` and `hash`. Triggers refuse UPDATE, DELETE and TRUNCATE for every
+   role, and PUBLIC loses those privileges.
+2. **The shared chain.** Each row's hash is `bayt-al-hikma/audit`'s
+   `sha256(prev_hash + "\n" + canonical JSON)` of the stored fields, the same scheme
+   as al-Idrisi's log. `appendAudit` in `@majid/db` serialises appends with a
+   transaction-scoped advisory lock; `verifyAuditLog` recomputes every hash and link.
+3. **In the change's transaction.** `PgDeviceRegistry` writes `device.registered`,
+   `device.updated`, `device.revoked` or `device.reactivated` in the same transaction
+   as the change and its outbox event, so a change without its audit row cannot
+   commit. Details keep the device's identity and policy, and a SHA-256 of its public
+   key rather than the key.
+4. **Who.** The registry is built with an actor; the devices CLI passes
+   `cli:<user name>` (or `--actor`). `npm run devices -- audit [id]` lists the newest
+   rows and says whether the whole chain still verifies.
+
+## Consequences
+
+- `tests/integration/device-audit.test.ts` checks the four actions and their actor,
+  that UPDATE and DELETE are refused, and that a row changed with the trigger
+  switched off is caught as a hash mismatch.
+- The table is general: geofence changes and console edits can log to it next. Who
+  the actor is still rests on the operator's word until there is a sign-in.

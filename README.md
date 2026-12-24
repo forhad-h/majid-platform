@@ -76,6 +76,10 @@ curl 'localhost:8090/v1/assets/opensky-sim:5ab001/history'                     #
 
 `make bench-geo` benchmarks them on 100K seeded assets.
 
+Devices for the mTLS gateway are managed with `npm run devices -- add|revoke|list`;
+`npm run devices -- audit` shows who changed what and checks the tamper-evident
+audit chain ([ADR 0015](docs/adr/0015-device-audit-log.md)).
+
 `make test` runs unit tests; `make test-integration` runs the end-to-end tests
 against the dev stack; `make e2e-map` checks the running map in headless Chromium. `make help` lists everything.
 
