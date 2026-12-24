@@ -36,3 +36,16 @@ al-Idrisi already uses.
   switched off is caught as a hash mismatch.
 - The table is general: geofence changes and console edits can log to it next. Who
   the actor is still rests on the operator's word until there is a sign-in.
+
+## Update, 2026-12-24: geofences, alerts and the dispatch console
+
+The same log now records geofence changes (`geofence.created`, `.updated` with each
+changed field before and after, `.deleted`), the first acknowledgement of an alert
+(`alert.acknowledged`) and edits from the dispatch console
+(`asset_state.edited`, with the console's id and the number of changes), each in the
+transaction that makes the change. Vehicles' own state syncs are not logged; their
+history is already in `edge_sync_log`. The query API has no sign-in yet, so the
+actor is the name the caller sends in `x-majid-actor` (`api:<name>`, or
+`api:anonymous`), recorded with `actor_verified: false` and the caller's address;
+the map does not send a name yet. `npm run audit -- [type] [id]` lists any kind and
+checks the chain.

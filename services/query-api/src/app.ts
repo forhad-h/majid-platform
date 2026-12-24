@@ -9,7 +9,7 @@ import { cellsAsBigInt, h3Area, h3Contains, MAX_K, parsePolygon, polygonContains
 import type { AreaHit, AreaQuery, HistoryArea, HistoryStore } from "./history.ts";
 import type { LatestPositionStore } from "./store.ts";
 import type { GeofenceStore } from "@majid/geofences";
-import { registerGeofenceRoutes } from "./geofence-routes.ts";
+import { changeActor, registerGeofenceRoutes } from "./geofence-routes.ts";
 import { registerAnalyticsRoutes, type AnalyticsStore } from "./analytics-routes.ts";
 
 export interface QueryApiOptions {
@@ -342,7 +342,7 @@ export function buildQueryApi(opts: QueryApiOptions): FastifyInstance {
     const rawConsole = req.headers["x-console-id"];
     const consoleId = typeof rawConsole === "string" && CONSOLE_ID.test(rawConsole) ? rawConsole : "default";
     try {
-      return await opts.assetState.sync(req.params.key, `console:${consoleId}`, parsed);
+      return await opts.assetState.sync(req.params.key, `console:${consoleId}`, parsed, changeActor(req));
     } catch (e) {
       if (e instanceof SyncRejected) return reply.code(422).send({ error: "invalid_changes", detail: e.message });
       throw e;

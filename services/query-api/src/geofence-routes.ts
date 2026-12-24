@@ -1,6 +1,7 @@
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
-import type { GeofenceStore } from "@majid/geofences";
+import type { FastifyRequest } from "fastify";
+import type { ChangeActor, GeofenceStore } from "@majid/geofences";
 import { parsePolygon } from "./areas.ts";
 
 const MAX_ALERTS = 500;
@@ -21,6 +22,19 @@ const AlertsQuery = z.object({
   geofence: z.string().max(64).optional(),
   limit: z.coerce.number().int().min(1).max(MAX_ALERTS).default(100),
 });
+
+const ACTOR = /^[A-Za-z0-9._@-]{1,64}$/;
+
+/**
+ * Who a change is from, for the audit log. There is no sign-in on the query API
+ * yet, so the name is whatever the caller sends in `x-majid-actor` (or
+ * "anonymous"), recorded as unverified with the caller's address.
+ */
+export function changeActor(req: FastifyRequest): ChangeActor {
+  const raw = req.headers["x-majid-actor"];
+  const name = typeof raw === "string" && ACTOR.test(raw.trim()) ? raw.trim() : "anonymous";
+  return { actor: `api:${name}`, details: { actor_verified: false, ip: req.ip } };
+}
 
 /**
  * Geofence CRUD and recent alerts (plan 09). Polygons are GeoJSON, stored in
@@ -49,7 +63,7 @@ export function registerGeofenceRoutes(app: FastifyInstance, store: GeofenceStor
     if (!b.success) return reply.code(400).send({ error: "invalid_geofence", detail: issues(b.error) });
     const p = polygonOf(b.data.polygon);
     if ("error" in p) return reply.code(400).send({ error: "invalid_geofence", detail: p.error });
-    const g = await store.create({ ...b.data, polygon: p.polygon });
+    const g = await store.create({ ...b.data, polygon: p.polygon }, changeActor(req));
     return reply.code(201).header("location", `/v1/geofences/${g.id}`).send(g);
   });
 
@@ -69,13 +83,13 @@ export function registerGeofenceRoutes(app: FastifyInstance, store: GeofenceStor
       if ("error" in p) return reply.code(400).send({ error: "invalid_geofence", detail: p.error });
       polygon = p.polygon;
     }
-    const g = await store.update(req.params.id, { ...b.data, polygon });
+    const g = await store.update(req.params.id, { ...b.data, polygon }, changeActor(req));
     return g ? g : reply.code(404).send({ error: "not_found" });
   });
 
   app.delete<{ Params: { id: string } }>("/v1/geofences/:id", async (req, reply) => {
     if (!store) return reply.code(503).send(unavailable);
-    return (await store.delete(req.params.id)) ? reply.code(204).send() : reply.code(404).send({ error: "not_found" });
+    return (await store.delete(req.params.id, changeActor(req))) ? reply.code(204).send() : reply.code(404).send({ error: "not_found" });
   });
 
   app.get("/v1/alerts", async (req, reply) => {
@@ -88,7 +102,7 @@ export function registerGeofenceRoutes(app: FastifyInstance, store: GeofenceStor
 
   app.post<{ Params: { id: string } }>("/v1/alerts/:id/ack", async (req, reply) => {
     if (!store) return reply.code(503).send(unavailable);
-    const a = await store.acknowledge(req.params.id);
+    const a = await store.acknowledge(req.params.id, changeActor(req));
     return a ? a : reply.code(404).send({ error: "not_found" });
   });
 }
