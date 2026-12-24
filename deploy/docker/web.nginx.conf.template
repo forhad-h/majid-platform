@@ -1,0 +1,18 @@
+server {
+  listen 8080;
+  root /usr/share/nginx/html;
+
+  location /api/ {
+    proxy_pass ${QUERY_API_UPSTREAM}/;
+  }
+  location /live {
+    proxy_pass ${LIVE_UPSTREAM}/v1/live;
+    proxy_http_version 1.1;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection "upgrade";
+    proxy_read_timeout 1h;
+  }
+  location / {
+    try_files $uri /index.html;
+  }
+}

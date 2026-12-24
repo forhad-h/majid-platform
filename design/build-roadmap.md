@@ -29,7 +29,7 @@ Status key: ✅ done · 🔜 next · ⬜ planned
 | 12 | CRDT sync and merge replay | 3 | ✅ |
 | 13 | Exactly-once: transactional outbox and DLQ replay | 4 | ✅ |
 | 14 | Observability: traces, metrics, dashboards | 5 | ✅ (dashboards left) |
-| 15 | Kubernetes and infrastructure as code | 4 | 🔜 |
+| 15 | Kubernetes and infrastructure as code | 4 | ✅ (not applied to a cloud) |
 | 16 | Multi-region active-active and failover | 4 | ⬜ |
 | 17 | Chaos scenarios | 4 | ⬜ |
 | 18 | Production polish: ADRs, guides, published reports | 5 | ⬜ |
@@ -313,6 +313,14 @@ and app logs are left. See [ADR 0013](../docs/adr/0013-observability.md).
 environment, ArgoCD for GitOps, Vault for secrets.
 
 **Demo:** `helm install` brings up the platform on a local kind cluster.
+
+**Delivered:** one image for every service and one for the map; a Helm chart
+(`deploy/helm/majid`) with a setup job, services that wait for it, in-cluster dev
+data stores and an optional Vault Agent mode; Kustomize overlays for dev and prod;
+Terraform for AWS (VPC, EKS, MSK, ElastiCache); Argo CD apps. `make kind-demo` (and
+CI) runs `helm install` on kind and sends one fix from the gateway to the query API
+and the map. Terraform is validated, not applied. See
+[ADR 0014](../docs/adr/0014-kubernetes.md).
 
 ## 16 · Multi-region active-active and failover
 

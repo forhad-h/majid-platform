@@ -1,0 +1,6 @@
+apiVersion: v2
+name: majid
+description: Ibn Majid real-time asset tracking and telemetry platform
+type: application
+version: 0.1.0
+appVersion: "dev"

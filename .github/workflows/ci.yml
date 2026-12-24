@@ -130,3 +130,44 @@ jobs:
       - name: Stop dev stack
         if: always()
         run: docker compose -f infra/compose/docker-compose.yml down -v
+
+  deploy:
+    # Plan 15: the deployment files validate, the images build, and `helm install`
+    # brings the platform up on kind, where one fix goes through gateway to query API.
+    name: Kubernetes (images, chart, overlays, Terraform, helm install on kind)
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: azure/setup-helm@v4
+        with:
+          version: v3.19.0
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.13.4
+      - name: Install kubeconform
+        run: |
+          curl -fsSL https://github.com/yannh/kubeconform/releases/download/v0.7.0/kubeconform-linux-amd64.tar.gz | tar xz kubeconform
+          sudo mv kubeconform /usr/local/bin/
+      - name: Validate the chart, overlays, Argo CD apps and Terraform
+        run: scripts/deploy-check.sh
+      - name: Build the services and map images
+        run: |
+          docker build -t majid-services:ci .
+          docker build -f deploy/docker/web.Dockerfile -t majid-web:ci .
+      - uses: helm/kind-action@v1
+        with:
+          cluster_name: majid
+          config: deploy/kind/cluster.yaml
+          version: v0.31.0
+      - name: helm install on kind, then a fix from gateway to query API
+        env:
+          SKIP_BUILD: "1"
+          IMAGE_TAG: ci
+        run: scripts/kind-demo.sh
+      - name: Cluster state
+        if: failure()
+        run: |
+          kubectl get pods -o wide
+          kubectl describe pods | tail -200
+          kubectl logs -l app.kubernetes.io/part-of=majid --all-containers --tail=50 --prefix || true

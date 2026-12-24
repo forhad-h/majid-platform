@@ -1,0 +1,20 @@
+# Keep one gateway and one query API up through node drains.
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: majid-ingest-gateway
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: ingest-gateway
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: majid-query-api
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: query-api

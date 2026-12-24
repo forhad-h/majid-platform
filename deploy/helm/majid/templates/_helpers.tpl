@@ -1,0 +1,83 @@
+{{- define "majid.labels" -}}
+app.kubernetes.io/part-of: majid
+app.kubernetes.io/instance: {{ .Release.Name }}
+app.kubernetes.io/managed-by: {{ .Release.Service }}
+helm.sh/chart: {{ .Chart.Name }}-{{ .Chart.Version }}
+{{- end -}}
+
+{{- define "majid.image" -}}
+{{ .Values.image.repository }}:{{ .Values.image.tag }}
+{{- end -}}
+
+{{- define "majid.secretName" -}}
+{{ .Values.secrets.existingSecret | default (printf "%s-secrets" .Release.Name) }}
+{{- end -}}
+
+{{/* Data-store addresses: in-cluster when infra.enabled, else `external`. */}}
+{{- define "majid.kafkaBrokers" -}}
+{{ if .Values.infra.enabled }}{{ .Release.Name }}-redpanda:9092{{ else }}{{ required "external.kafkaBrokers is required without infra" .Values.external.kafkaBrokers }}{{ end }}
+{{- end -}}
+
+{{/* Environment shared by every service container. */}}
+{{- define "majid.env" -}}
+- name: KAFKA_BROKERS
+  value: {{ include "majid.kafkaBrokers" . | quote }}
+- name: SCHEMA_REGISTRY_URL
+  value: {{ ternary (printf "http://%s-redpanda:8081" .Release.Name) .Values.external.schemaRegistryUrl .Values.infra.enabled | quote }}
+- name: REDIS_URL
+  value: {{ ternary (printf "redis://%s-redis:6379" .Release.Name) .Values.external.redisUrl .Values.infra.enabled | quote }}
+- name: CLICKHOUSE_URL
+  value: {{ ternary (printf "http://%s-clickhouse:8123" .Release.Name) .Values.external.clickhouseUrl .Values.infra.enabled | quote }}
+- name: MQTT_URL
+  value: {{ ternary (printf "mqtt://%s-emqx:1883" .Release.Name) .Values.external.mqttUrl (and .Values.infra.enabled .Values.infra.emqx.enabled) | quote }}
+{{- with .Values.otel.endpoint }}
+- name: OTEL_EXPORTER_OTLP_ENDPOINT
+  value: {{ . | quote }}
+{{- end }}
+{{- range $k, $v := .Values.config }}
+- name: {{ $k }}
+  value: {{ $v | quote }}
+{{- end }}
+{{- if not .Values.secrets.vault.enabled }}
+- name: DATABASE_URL
+  valueFrom:
+    secretKeyRef:
+      name: {{ include "majid.secretName" . }}
+      key: DATABASE_URL
+- name: CLICKHOUSE_PASSWORD
+  valueFrom:
+    secretKeyRef:
+      name: {{ include "majid.secretName" . }}
+      key: CLICKHOUSE_PASSWORD
+{{- end }}
+{{- end -}}
+
+{{/*
+How a container runs a TypeScript entry point. With Vault, the agent's env file is
+sourced first; otherwise the image's entrypoint (node --import tsx) runs it.
+*/}}
+{{- define "majid.run" -}}
+{{- if .root.Values.secrets.vault.enabled }}
+command: ["sh", "-c"]
+args: [". /vault/secrets/env && exec node --import tsx {{ .script }}"]
+{{- else }}
+args: [{{ .script | quote }}]
+{{- end }}
+{{- end -}}
+
+{{- define "majid.podAnnotations" -}}
+{{- if .Values.secrets.vault.enabled }}
+vault.hashicorp.com/agent-inject: "true"
+vault.hashicorp.com/agent-init-first: "true"
+vault.hashicorp.com/role: {{ .Values.secrets.vault.role | quote }}
+vault.hashicorp.com/agent-inject-secret-env: {{ .Values.secrets.vault.path | quote }}
+vault.hashicorp.com/agent-inject-template-env: |
+  {{`{{- with secret "`}}{{ .Values.secrets.vault.path }}{{`" -}}`}}
+  export DATABASE_URL="{{`{{ .Data.data.DATABASE_URL }}`}}"
+  export CLICKHOUSE_PASSWORD="{{`{{ .Data.data.CLICKHOUSE_PASSWORD }}`}}"
+  {{`{{- end }}`}}
+{{- range $k, $v := .Values.secrets.vault.annotations }}
+{{ $k }}: {{ $v | quote }}
+{{- end }}
+{{- end }}
+{{- end -}}

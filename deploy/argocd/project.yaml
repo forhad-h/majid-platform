@@ -1,0 +1,17 @@
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: majid
+  namespace: argocd
+spec:
+  description: Ibn Majid telemetry platform
+  sourceRepos:
+    - https://github.com/forhad-h/majid-platform.git
+  destinations:
+    - server: https://kubernetes.default.svc
+      namespace: majid-dev
+    - server: https://kubernetes.default.svc
+      namespace: majid
+  clusterResourceWhitelist:
+    - group: ""
+      kind: Namespace
