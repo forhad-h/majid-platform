@@ -29,6 +29,18 @@ config:
 otel:
   endpoint: ""
 
+# Network policies (ingress): the stores take traffic only from this release's
+# pods, the public services only on their ports, everything else nothing. Needs a
+# CNI that enforces them (Calico, Cilium, kindnet in recent kind, AWS VPC CNI with
+# network policy on).
+networkPolicy:
+  enabled: true
+  # Who may reach the gateway, query API, live gateway and map; empty = anyone.
+  # In production, the ingress controller and load balancer ranges, for example:
+  #   - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: ingress-nginx } }
+  #   - ipBlock: { cidr: 10.0.0.0/16 }
+  publicFrom: []
+
 # Multi-region, active-active (plan 16). Leave `name` empty for one region. With
 # a name, this release is one region: its writer, position cache and analytics sink
 # read every region's telemetry (the local topic and the copies), and its alert

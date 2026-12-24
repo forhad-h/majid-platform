@@ -30,6 +30,23 @@ helm upgrade --install "$RELEASE" deploy/helm/majid \
   --wait --wait-for-jobs --timeout 15m || fail "helm install did not become ready"
 ok "helm install: $(kubectl get deploy -l app.kubernetes.io/instance="$RELEASE" --no-headers | wc -l) deployments ready"
 
+# Network policies: a pod outside the release can't reach the database; one of the
+# release's pods can. (The gateway, query API and map answering here shows the
+# public services stay reachable.)
+tcp_probe() { # name labels -> exit code of a TCP connect to the database from a new pod
+  kubectl run "$1" --image="majid-services:$TAG" --image-pull-policy=IfNotPresent --restart=Never --rm -i --quiet \
+    ${2:+--labels="$2"} --command -- node -e "
+      const s = require('net').connect(5432, '$RELEASE-timescaledb');
+      s.setTimeout(4000, () => process.exit(2));
+      s.on('connect', () => process.exit(0));
+      s.on('error', () => process.exit(1));" >/dev/null 2>&1
+}
+network_policy_check() {
+  if tcp_probe np-outsider ""; then fail "a pod outside the release reached the database (network policies not enforced?)"; fi
+  tcp_probe np-insider "app.kubernetes.io/instance=$RELEASE,app.kubernetes.io/name=np-probe" || fail "a pod of the release could not reach the database"
+  ok "network policies: only the release's own pods reach the database"
+}
+
 kubectl port-forward "svc/$RELEASE-ingest-gateway" 18080:8080 >/dev/null 2>&1 &
 pf1=$!
 kubectl port-forward "svc/$RELEASE-query-api" 18090:8090 >/dev/null 2>&1 &
@@ -51,6 +68,7 @@ for _ in $(seq 1 30); do
     curl -fsS -o /dev/null localhost:18088/ || fail "the map did not answer"
     curl -fsS "localhost:18088/api/v1/assets/latest?bbox=8.5,47.3,8.6,47.4" | grep -q kind-demo || fail "the map's /api proxy did not reach the query API"
     ok "map served, its /api reaches the query API"
+    network_policy_check
     exit 0
   fi
   sleep 2
