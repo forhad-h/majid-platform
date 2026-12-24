@@ -55,3 +55,15 @@ is general enough to share, so this stays in the repository.
   cluster demo runs in CI.
 - Not yet: images pushed to a registry, a schema registry and EMQX for prod,
   Timescale and ClickHouse in Terraform, Vault's own setup, and network policies.
+
+## Update, 2026-12-24: network policies
+
+The chart now ships ingress network policies (`networkPolicy.enabled`, on by
+default): every pod of the release refuses traffic unless a policy allows it; the
+gateway, query API, live gateway and map take traffic on their ports from
+`networkPolicy.publicFrom` (anyone when empty; in production, the ingress
+controller and load balancer ranges); the in-cluster stores take traffic only from
+the release's own pods; the workers (writer, position cache, alert engine, relay,
+sink, bridge, MirrorMaker 2) take none. Outbound traffic is not limited, because the
+stores may be outside the cluster. The kind demo checks that a pod outside the
+release can't reach the database and one of the release's pods can.

@@ -144,4 +144,4 @@ every region.
 - TimescaleDB, ClickHouse, the schema registry, EMQX and Vault in Terraform.
 - A health-checked DNS record (Route 53 failover) for clients that can't fail over themselves.
 - A shared schema registry and replicated geofence and device changes across regions.
-- Network policies, and an image signing and scanning step.
+- Outbound network policies, and an image signing and scanning step.

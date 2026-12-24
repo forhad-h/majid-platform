@@ -1,0 +1,73 @@
+{{- /*
+Network policies (ingress). Every pod of the release refuses traffic except:
+  - the public services (gateway, query API, live gateway, map) on their ports,
+    from networkPolicy.publicFrom (anywhere when empty);
+  - the in-cluster data stores, only from this release's own pods.
+Services without a port (writer, position cache, alert engine, ...) take no
+inbound traffic at all. Outbound traffic is not limited (the stores may be
+outside the cluster). Needs a CNI that enforces NetworkPolicy.
+*/ -}}
+{{- if .Values.networkPolicy.enabled }}
+{{- $root := . }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ .Release.Name }}-default-deny
+  labels: {{- include "majid.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ .Release.Name }}
+  policyTypes: [Ingress]
+{{- $public := list }}
+{{- range $name, $svc := .Values.services }}
+{{- if and $svc.enabled $svc.port }}
+{{- $public = append $public (dict "name" $name "port" $svc.port) }}
+{{- end }}
+{{- end }}
+{{- if .Values.web.enabled }}
+{{- $public = append $public (dict "name" "web" "port" 8080) }}
+{{- end }}
+{{- range $p := $public }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $root.Release.Name }}-{{ $p.name }}-public
+  labels: {{- include "majid.labels" $root | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ $root.Release.Name }}
+      app.kubernetes.io/name: {{ $p.name }}
+  policyTypes: [Ingress]
+  ingress:
+    - ports:
+        - port: {{ $p.port }}
+      {{- with $root.Values.networkPolicy.publicFrom }}
+      from: {{- toYaml . | nindent 8 }}
+      {{- end }}
+{{- end }}
+{{- if .Values.infra.enabled }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ .Release.Name }}-stores
+  labels: {{- include "majid.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ .Release.Name }}
+    matchExpressions:
+      - key: app.kubernetes.io/name
+        operator: In
+        values: [redpanda, timescaledb, redis, clickhouse, emqx]
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/instance: {{ .Release.Name }}
+{{- end }}
+{{- end }}
