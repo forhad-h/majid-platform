@@ -166,6 +166,15 @@ jobs:
           SKIP_BUILD: "1"
           IMAGE_TAG: ci
         run: scripts/kind-demo.sh
+      - name: Chaos Mesh experiments on kind (writer killed, gateway cut off from Kafka)
+        run: scripts/chaos-kind.sh
+      - name: Chaos Mesh report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: chaos-kind-report
+          path: .tmp/chaos-kind/report.md
+          if-no-files-found: ignore
       - name: Cluster state
         if: failure()
         run: |
@@ -196,6 +205,41 @@ jobs:
           path: |
             .tmp/regions/report.json
             .tmp/regions/logs/
+          if-no-files-found: ignore
+      - name: Broker and MirrorMaker 2 logs
+        if: failure()
+        run: docker compose -f infra/compose/docker-compose.regions.yml logs --tail=100
+      - name: Stop the regions
+        if: always()
+        run: make regions-down
+
+  chaos:
+    name: Chaos suite on three regions (broker freeze, region loss, network partition, crashes)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - name: Start three regional brokers with MirrorMaker 2
+        run: make regions-up
+      - name: Run the chaos suite
+        run: make chaos
+      - name: Publish the report
+        if: always()
+        run: test -f .tmp/chaos/report.md && cat .tmp/chaos/report.md >> "$GITHUB_STEP_SUMMARY" || true
+      - name: Report and service logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: chaos-report
+          path: |
+            .tmp/chaos/report.json
+            .tmp/chaos/report.md
+            .tmp/chaos/logs/
           if-no-files-found: ignore
       - name: Broker and MirrorMaker 2 logs
         if: failure()

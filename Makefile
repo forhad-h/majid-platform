@@ -90,6 +90,14 @@ regions-up: ## Start three regions on this machine: a Redpanda and a MirrorMaker
 regions-demo: ## Kill region a under load, fail over, restore it, check every region has every fix (.tmp/regions/report.json)
 	npm run regions:demo
 
+.PHONY: chaos
+chaos: ## Chaos suite on the three regions (make regions-up first): five faults under load, report in .tmp/chaos
+	npm run chaos
+
+.PHONY: chaos-kind
+chaos-kind: ## Chaos Mesh experiments on the kind cluster from make kind-demo (report in .tmp/chaos-kind)
+	scripts/chaos-kind.sh
+
 .PHONY: regions-down
 regions-down: ## Stop the three regions and delete their data
 	$(COMPOSE_REGIONS) down -v

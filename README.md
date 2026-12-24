@@ -105,6 +105,12 @@ gateways (`EDGE_GATEWAY_URLS=eu=https://...,us=https://...`) and fail over on a
 refused connection, a timeout or a 503 ([ADR 0016](docs/adr/0016-multi-region.md)).
 Last run: failover in under half a second, nothing lost in any region.
 
+`make regions-up chaos` runs the chaos suite on those regions: a frozen broker, a
+lost region, a network partition between regions, and gateway and writer crashes,
+each under load, each checked for lost fixes and recovery time
+([ADR 0017](docs/adr/0017-chaos.md)). `deploy/chaos` has the Chaos Mesh experiments
+for a cluster; CI runs two of them on kind (`make chaos-kind`).
+
 ### Layout
 
 ```
@@ -123,6 +129,7 @@ db/migrations          SQL migrations (schema from section 8)
 tests/bench            geospatial query benchmark
 infra/compose          dev stack (and the shared telemetry stack, make obs-up; three regions, make regions-up)
 scripts/regions        three-region harness and failover demo
+scripts/chaos          chaos suite on the three regions
 deploy/                images, Helm chart, Kustomize overlays, Terraform, Argo CD, kind
 edge/                  edge agents (later plans)
 design/, docs/         roadmap and ADRs

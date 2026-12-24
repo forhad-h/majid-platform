@@ -1,0 +1,23 @@
+# Plan 17, multi-region (plan 16): this region's MirrorMaker 2 loses the other
+# regions' brokers for 2 minutes, so no copies flow in. Devices keep writing to
+# every region; after the partition the copies catch up. The broker addresses are
+# the placeholders from deploy/helm/majid/values-region-example.yaml. Not run in CI;
+# scripts/chaos/suite.ts runs a full partition (both directions) on three local regions.
+apiVersion: chaos-mesh.org/v1alpha1
+kind: NetworkChaos
+metadata:
+  name: majid-network-partition
+  labels:
+    app.kubernetes.io/part-of: majid
+spec:
+  action: partition
+  mode: all
+  selector:
+    namespaces: [majid]
+    labelSelectors:
+      app.kubernetes.io/name: mirrormaker
+  direction: to
+  externalTargets:
+    - b-1.majid-us.kafka.us-east-1.amazonaws.com
+    - b-1.majid-ap.kafka.ap-southeast-1.amazonaws.com
+  duration: 2m
