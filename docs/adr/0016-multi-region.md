@@ -1,0 +1,80 @@
+# ADR 0016: Multi-region active-active and failover
+
+Date: 2026-12-24 · Status: accepted
+
+## Context
+
+Plan 16: several regional stacks, cross-region topics with MirrorMaker 2 (or
+Redpanda's equivalent), and health-checked failover with a recovery time under 60
+seconds. Demo: stop a region; clients fail over and keep reporting within 60
+seconds. No cloud account is available, so the regions run on one machine (and in
+CI); the chart takes the same settings for real clusters.
+
+## Decisions
+
+1. **Every region takes writes.** Each region has its own Kafka, gateways and
+   stores. Devices write to whichever region they are on; nothing waits for another
+   region, so losing one never blocks the others.
+2. **MirrorMaker 2 copies telemetry between regions.** Each region runs one
+   MirrorMaker 2 (`--clusters <region>`) that pulls the other regions'
+   `telemetry.raw` into its own Kafka as `<region>.telemetry.raw`. Only the exact
+   topic name is copied, so copies never travel on. Redpanda's own replication
+   across clusters is an Enterprise feature; MirrorMaker 2 works with Redpanda,
+   MSK and Kafka alike. The config comes from `mirrorMaker2Properties` in
+   `bayt-al-hikma/failover` (0.13.0), shared with the other platforms;
+   `infra/compose/regions/mm2.properties` is generated from it and a unit test keeps
+   it current.
+3. **Which services read which topics.** With `MAJID_REGION` and `MAJID_REGIONS`
+   set, the writer, the position cache and the analytics sink read the local topic
+   and every copy (`telemetryTopics()`), so every region stores and shows the whole
+   fleet. The alert engine reads only the local topic, so one fix raises its alerts
+   once, in the region that took it. The outbox (geofence and device changes) and
+   edge state sync stay regional for now.
+4. **Duplicates are harmless.** A batch whose answer was lost just before a
+   failover can be accepted by two regions (each keeps its own idempotency keys).
+   Telemetry is stored once per (asset, time), so the copy is dropped on insert.
+5. **Clients fail over, not DNS.** Edge agents take an ordered list of regional
+   gateways (`EDGE_GATEWAY_URLS`). `EndpointPool` from `bayt-al-hikma/failover`
+   health-checks each gateway's `/readyz` every 2 seconds over the device's mTLS
+   identity, and a request that is refused, times out (5 s) or gets a 5xx marks the
+   region down at once and goes to the next one. The agent returns to its preferred
+   region after three passing checks. A health-checked DNS record (Route 53
+   failover) is the layer for clients that can't do this; it is not built.
+6. **A gateway cut off from its Kafka says so.** The producer reports "connected"
+   while its brokers are gone, so the gateway probes a broker every 2 seconds
+   (`GATEWAY_PROBE_MS`). Without an answer `/readyz` answers 503 and publishes are
+   refused at once with 503, so devices move instead of waiting out producer
+   retries.
+7. **Demo and CI.** `infra/compose/docker-compose.regions.yml` runs three Redpanda
+   brokers and three MirrorMaker 2 workers, with one Postgres and one Redis holding
+   each region's own database to save memory. `scripts/regions/demo.ts` runs each
+   region's gateway and writer on the host and one edge agent recording a fix every
+   200 ms; it kills region a (broker, MirrorMaker 2, gateway and writer at once),
+   measures how long until another region accepts a fix, restores region a and
+   checks that every region stores every fix. CI runs it in the `regions` job and
+   keeps `report.json`. First local run: failover in 454 ms, copies p50 7 ms and
+   p99 490 ms, 295 of 295 fixes in all three regions about 6 s after the agent
+   stopped, back on region a 10 s after its restore began.
+8. **Chart.** `region.name` and `region.all` set the region variables for every
+   service; `region.mirror` runs MirrorMaker 2 with the shared properties file
+   (`deploy/helm/majid/values-region-example.yaml`).
+
+## Consequences
+
+- Recovery point: fixes a region accepted but had not yet copied out are safe on
+  its disks and copied when it comes back; if its disks were lost too, those are
+  lost (in the demo none were waiting when region a died; copies take under a
+  second at p99). Edge agents keep their buffer until a gateway accepts, so a fix
+  is only at risk after a region acknowledged it.
+- A fix accepted by two regions is stored once in TimescaleDB and in ClickHouse's
+  raw table (ReplacingMergeTree, after merges), but the ClickHouse rollups count it
+  twice. Failovers are rare and the copies few (none in the demo); deduplicating
+  before the rollups is left for later.
+- Each region runs its own schema registry. Records carry the publishing region's
+  schema id, and readers decode Protobuf without asking the registry, so this works
+  today; a shared or replicated registry is still a gap.
+- Geofences, devices and dispatcher state are written per region. A device must be
+  registered in every region it may fail over to (the demo does this); replicating
+  `state.changes` is the next step.
+- The Terraform describes one region; three regions in AWS (MSK in each, Route 53
+  failover) need the cloud account and were not built.

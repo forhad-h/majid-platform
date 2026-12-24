@@ -1,7 +1,7 @@
 import { pino } from "pino";
 import { startServiceTelemetry } from "@majid/telemetry";
 import { createPool } from "@majid/db";
-import { createKafka } from "@majid/kafka";
+import { createKafka, telemetryTopics } from "@majid/kafka";
 import { loadConfig } from "./config.ts";
 import { TelemetryWriter } from "./consumer.ts";
 import { TelemetryRepository } from "./repository.ts";
@@ -21,7 +21,7 @@ const writer = new TelemetryWriter({
 });
 
 await writer.start();
-log.info({ ...config }, "consuming telemetry.raw");
+log.info({ ...config, topics: telemetryTopics() }, "consuming telemetry");
 
 const timer = setInterval(() => log.info(writer.stats, "progress"), 15_000);
 

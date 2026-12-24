@@ -93,6 +93,18 @@ The chart is in `deploy/helm/majid`, overlays for dev and prod in
 `deploy/kustomize`, Terraform for AWS in `deploy/terraform/aws` and Argo CD apps in
 `deploy/argocd` ([ADR 0014](docs/adr/0014-kubernetes.md)).
 
+Three regions, active-active, on one machine (plan 16):
+
+```bash
+make regions-up regions-demo   # kill region a under load: the edge agent fails over, every region keeps every fix
+```
+
+Each region has its own Redpanda, gateway and writer; MirrorMaker 2 copies every
+region's `telemetry.raw` into the others. Edge agents take a list of regional
+gateways (`EDGE_GATEWAY_URLS=eu=https://...,us=https://...`) and fail over on a
+refused connection, a timeout or a 503 ([ADR 0016](docs/adr/0016-multi-region.md)).
+Last run: failover in under half a second, nothing lost in any region.
+
 ### Layout
 
 ```
@@ -109,7 +121,8 @@ services/live-gateway      WebSocket push of position changes per viewport (/v1/
 web/                       live map: React, MapLibre GL, deck.gl
 db/migrations          SQL migrations (schema from section 8)
 tests/bench            geospatial query benchmark
-infra/compose          dev stack (and the shared telemetry stack, make obs-up)
+infra/compose          dev stack (and the shared telemetry stack, make obs-up; three regions, make regions-up)
+scripts/regions        three-region harness and failover demo
 deploy/                images, Helm chart, Kustomize overlays, Terraform, Argo CD, kind
 edge/                  edge agents (later plans)
 design/, docs/         roadmap and ADRs

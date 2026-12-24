@@ -4,6 +4,8 @@ import type { FixBuffer } from "./buffer.ts";
 export interface SendResult {
   status: number;
   body?: unknown;
+  /** The region that took the batch, with several regional gateways. */
+  region?: string;
 }
 
 /** Sends a batch of fixes (`{ events }`) with an Idempotency-Key; throws when the network is down. */

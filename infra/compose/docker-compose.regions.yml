@@ -1,0 +1,126 @@
+# Three regions on one machine (plan 16): a Redpanda broker per region and a
+# MirrorMaker 2 per region that pulls the other regions' telemetry.raw into its
+# own (as a.telemetry.raw, b.telemetry.raw, ...). One Postgres and one Redis hold
+# each region's own database, to save memory; the services run on the host, one
+# set per region (scripts/regions/topology.ts has the ports).
+#
+#   make regions-up      start it
+#   make regions-demo    stop region a under load, measure failover and data loss
+#   make regions-down    stop it and delete its data
+#
+# infra/compose/regions/mm2.properties is written by
+# `node --import tsx scripts/regions/topology.ts`; a unit test checks it is current.
+name: majid-regions
+
+x-redpanda: &redpanda
+  image: redpandadata/redpanda:v24.2.7
+  healthcheck:
+    test: ["CMD-SHELL", "rpk cluster health | grep -E 'Healthy:.+true' || exit 1"]
+    interval: 3s
+    timeout: 5s
+    retries: 40
+    start_period: 5s
+
+x-mirrormaker: &mirrormaker
+  image: apache/kafka:3.9.1
+  entrypoint: ["/opt/kafka/bin/connect-mirror-maker.sh", "/etc/mm2/mm2.properties"]
+  environment:
+    KAFKA_HEAP_OPTS: -Xms128m -Xmx384m
+  volumes:
+    - ./regions/mm2.properties:/etc/mm2/mm2.properties:ro
+  restart: unless-stopped
+
+services:
+  redpanda-a:
+    <<: *redpanda
+    command:
+      - redpanda
+      - start
+      - --mode=dev-container
+      - --smp=1
+      - --memory=700M
+      - --overprovisioned
+      - --kafka-addr=internal://0.0.0.0:9092,external://0.0.0.0:19192
+      - --advertise-kafka-addr=internal://redpanda-a:9092,external://localhost:19192
+      - --schema-registry-addr=internal://0.0.0.0:8081,external://0.0.0.0:18181
+      - --set
+      - redpanda.auto_create_topics_enabled=false
+    ports: ["19192:19192", "18181:18181"]
+    volumes: [region-a:/var/lib/redpanda/data]
+
+  redpanda-b:
+    <<: *redpanda
+    command:
+      - redpanda
+      - start
+      - --mode=dev-container
+      - --smp=1
+      - --memory=700M
+      - --overprovisioned
+      - --kafka-addr=internal://0.0.0.0:9092,external://0.0.0.0:19292
+      - --advertise-kafka-addr=internal://redpanda-b:9092,external://localhost:19292
+      - --schema-registry-addr=internal://0.0.0.0:8081,external://0.0.0.0:18281
+      - --set
+      - redpanda.auto_create_topics_enabled=false
+    ports: ["19292:19292", "18281:18281"]
+    volumes: [region-b:/var/lib/redpanda/data]
+
+  redpanda-c:
+    <<: *redpanda
+    command:
+      - redpanda
+      - start
+      - --mode=dev-container
+      - --smp=1
+      - --memory=700M
+      - --overprovisioned
+      - --kafka-addr=internal://0.0.0.0:9092,external://0.0.0.0:19392
+      - --advertise-kafka-addr=internal://redpanda-c:9092,external://localhost:19392
+      - --schema-registry-addr=internal://0.0.0.0:8081,external://0.0.0.0:18381
+      - --set
+      - redpanda.auto_create_topics_enabled=false
+    ports: ["19392:19392", "18381:18381"]
+    volumes: [region-c:/var/lib/redpanda/data]
+
+  # Each MirrorMaker 2 drives only the copies into its own region (--clusters), so
+  # losing a region stops the copies into it and nothing else.
+  mm2-a:
+    <<: *mirrormaker
+    command: ["--clusters", "a"]
+    depends_on: { redpanda-a: { condition: service_healthy } }
+  mm2-b:
+    <<: *mirrormaker
+    command: ["--clusters", "b"]
+    depends_on: { redpanda-b: { condition: service_healthy } }
+  mm2-c:
+    <<: *mirrormaker
+    command: ["--clusters", "c"]
+    depends_on: { redpanda-c: { condition: service_healthy } }
+
+  timescaledb:
+    image: timescale/timescaledb-ha:pg16
+    environment:
+      POSTGRES_USER: majid
+      POSTGRES_PASSWORD: majid
+      POSTGRES_DB: majid
+    ports: ["15432:5432"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U majid -d majid"]
+      interval: 3s
+      timeout: 5s
+      retries: 40
+
+  redis:
+    image: redis:7.4-alpine
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    ports: ["16379:6379"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      timeout: 5s
+      retries: 40
+
+volumes:
+  region-a:
+  region-b:
+  region-c:

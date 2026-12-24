@@ -172,3 +172,34 @@ jobs:
           kubectl get pods -o wide
           kubectl describe pods | tail -200
           kubectl logs -l app.kubernetes.io/part-of=majid --all-containers --tail=50 --prefix || true
+
+  regions:
+    name: Three regions, active-active (stop a region under load, fail over, no fix lost)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - name: Start three regional brokers with MirrorMaker 2
+        run: make regions-up
+      - name: Kill region a under load, restore it, check every region has every fix
+        run: make regions-demo
+      - name: Failover report and service logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: regions-report
+          path: |
+            .tmp/regions/report.json
+            .tmp/regions/logs/
+          if-no-files-found: ignore
+      - name: Broker and MirrorMaker 2 logs
+        if: failure()
+        run: docker compose -f infra/compose/docker-compose.regions.yml logs --tail=100
+      - name: Stop the regions
+        if: always()
+        run: make regions-down

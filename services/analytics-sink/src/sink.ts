@@ -1,6 +1,6 @@
 import { DEFAULT_H3_RESOLUTION, decodeTelemetryMessage, Topics } from "@majid/contracts";
 import { toRow, type ClickHouse, type TelemetryRow } from "@majid/analytics";
-import type { Consumer, Kafka } from "@majid/kafka";
+import { telemetryTopics, type Consumer, type Kafka } from "@majid/kafka";
 
 export interface AnalyticsSinkOptions {
   kafka: Kafka;
@@ -48,7 +48,7 @@ export class AnalyticsSink {
 
   async start(): Promise<void> {
     await this.consumer.connect();
-    await this.consumer.subscribe({ topic: Topics.TelemetryRaw, fromBeginning: this.opts.fromBeginning ?? true });
+    await this.consumer.subscribe({ topics: telemetryTopics(), fromBeginning: this.opts.fromBeginning ?? true });
     const res = this.opts.h3Resolution ?? DEFAULT_H3_RESOLUTION;
     await this.consumer.run({
       partitionsConsumedConcurrently: this.opts.partitionsConsumedConcurrently ?? 4,

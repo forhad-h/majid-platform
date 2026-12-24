@@ -1,5 +1,5 @@
 import { decodeTelemetryMessage, Topics } from "@majid/contracts";
-import type { Consumer, Kafka, KafkaMessage } from "@majid/kafka";
+import { telemetryTopics, type Consumer, type Kafka, type KafkaMessage } from "@majid/kafka";
 import { fixFromEvent, newestPerAsset, type PositionCache, type PositionFix } from "@majid/positions";
 
 export interface UpdaterStats {
@@ -52,7 +52,7 @@ export class PositionCacheUpdater {
 
   async start(): Promise<void> {
     await this.consumer.connect();
-    await this.consumer.subscribe({ topic: Topics.TelemetryRaw, fromBeginning: this.opts.fromBeginning ?? false });
+    await this.consumer.subscribe({ topics: telemetryTopics(), fromBeginning: this.opts.fromBeginning ?? false });
     await this.consumer.run({
       partitionsConsumedConcurrently: this.opts.partitionsConsumedConcurrently ?? 1,
       eachBatchAutoResolve: false,

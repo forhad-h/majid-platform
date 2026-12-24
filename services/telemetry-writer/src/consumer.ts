@@ -1,5 +1,5 @@
 import { assetKey, Topics, type TelemetryEvent } from "@majid/contracts";
-import type { Consumer, Kafka, KafkaMessage, Producer } from "@majid/kafka";
+import { telemetryTopics, type Consumer, type Kafka, type KafkaMessage, type Producer } from "@majid/kafka";
 import { decodeBatch, type InvalidMessage } from "./decode.ts";
 import { SpanKind, SpanStatusCode, context, extractTraceContext, getTracer, lazyCounter, lazyHistogram } from "@majid/telemetry";
 import { writeIsolatingPoison } from "./poison.ts";
@@ -27,6 +27,8 @@ export interface WriterStats {
 }
 
 export interface TelemetryWriterOptions {
+  /** Topics to read; default `telemetryTopics()` (the local topic and, multi-region, the copies). */
+  topics?: string[];
   kafka: Kafka;
   repository: TelemetryRepository;
   groupId: string;
@@ -60,7 +62,7 @@ export class TelemetryWriter {
   async start(): Promise<void> {
     await this.dlqProducer.connect();
     await this.consumer.connect();
-    await this.consumer.subscribe({ topic: Topics.TelemetryRaw, fromBeginning: this.opts.fromBeginning ?? true });
+    await this.consumer.subscribe({ topics: this.opts.topics ?? telemetryTopics(), fromBeginning: this.opts.fromBeginning ?? true });
     await this.consumer.run({
       partitionsConsumedConcurrently: this.opts.partitionsConsumedConcurrently ?? 1,
       eachBatchAutoResolve: false,
@@ -73,7 +75,7 @@ export class TelemetryWriter {
         const { result, poison } = await writeIsolatingPoison(this.opts.repository, valid, validMessages);
         invalid.push(...poison);
         if (invalid.length > 0) await this.deadLetter(batch.topic, batch.partition, invalid);
-        this.traceStored(batch.partition, valid, validMessages, new Set(poison.map((p) => p.message)), started);
+        this.traceStored(batch.topic, batch.partition, valid, validMessages, new Set(poison.map((p) => p.message)), started);
         resolveOffset(batch.lastOffset());
         await commitOffsetsIfNecessary();
         await heartbeat();
@@ -96,6 +98,7 @@ export class TelemetryWriter {
    * trace runs from the HTTP request to the stored row. Untraced messages cost nothing.
    */
   private traceStored(
+    topic: string,
     partition: number,
     events: TelemetryEvent[],
     messages: KafkaMessage[],
@@ -114,7 +117,7 @@ export class TelemetryWriter {
           startTime: startedMs,
           attributes: {
             "messaging.system": "kafka",
-            "messaging.destination.name": Topics.TelemetryRaw,
+            "messaging.destination.name": topic,
             "messaging.kafka.partition": partition,
             "messaging.kafka.offset": Number(m.offset),
             "majid.asset_key": assetKey(e),

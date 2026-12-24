@@ -30,6 +30,12 @@ helm.sh/chart: {{ .Chart.Name }}-{{ .Chart.Version }}
   value: {{ ternary (printf "http://%s-clickhouse:8123" .Release.Name) .Values.external.clickhouseUrl .Values.infra.enabled | quote }}
 - name: MQTT_URL
   value: {{ ternary (printf "mqtt://%s-emqx:1883" .Release.Name) .Values.external.mqttUrl (and .Values.infra.enabled .Values.infra.emqx.enabled) | quote }}
+{{- with .Values.region.name }}
+- name: MAJID_REGION
+  value: {{ . | quote }}
+- name: MAJID_REGIONS
+  value: {{ join "," $.Values.region.all | quote }}
+{{- end }}
 {{- with .Values.otel.endpoint }}
 - name: OTEL_EXPORTER_OTLP_ENDPOINT
   value: {{ . | quote }}

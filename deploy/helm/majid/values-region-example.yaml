@@ -1,0 +1,48 @@
+# One region of three (plan 16), layered on the prod overlay's values:
+#   helm template majid deploy/helm/majid -f deploy/kustomize/overlays/prod/values.yaml \
+#     -f deploy/helm/majid/values-region-example.yaml
+# Each region's cluster gets the same file with its own region.name and its own
+# external stores. The broker addresses are placeholders until real clusters exist.
+# The properties come from mirrorMaker2Properties in bayt-al-hikma/failover.
+region:
+  name: eu
+  all: [eu, us, ap]
+  mirror:
+    enabled: true
+    properties: |
+      # Written by bayt-al-hikma/failover mirrorMaker2Properties.
+      clusters = eu, us, ap
+      eu.bootstrap.servers = b-1.majid-eu.kafka.eu-central-1.amazonaws.com:9094
+      us.bootstrap.servers = b-1.majid-us.kafka.us-east-1.amazonaws.com:9094
+      ap.bootstrap.servers = b-1.majid-ap.kafka.ap-southeast-1.amazonaws.com:9094
+      
+      eu->us.enabled = true
+      eu->us.topics = telemetry\.raw
+      eu->ap.enabled = true
+      eu->ap.topics = telemetry\.raw
+      us->eu.enabled = true
+      us->eu.topics = telemetry\.raw
+      us->ap.enabled = true
+      us->ap.topics = telemetry\.raw
+      ap->eu.enabled = true
+      ap->eu.topics = telemetry\.raw
+      ap->us.enabled = true
+      ap->us.topics = telemetry\.raw
+      
+      replication.policy.class = org.apache.kafka.connect.mirror.DefaultReplicationPolicy
+      replication.factor = 3
+      checkpoints.topic.replication.factor = 3
+      heartbeats.topic.replication.factor = 3
+      offset-syncs.topic.replication.factor = 3
+      offset.storage.replication.factor = 3
+      status.storage.replication.factor = 3
+      config.storage.replication.factor = 3
+      refresh.topics.interval.seconds = 10
+      sync.group.offsets.enabled = true
+      emit.checkpoints.interval.seconds = 5
+      sync.topic.acls.enabled = false
+      consumer.auto.offset.reset = earliest
+      
+      eu.security.protocol = SSL
+      us.security.protocol = SSL
+      ap.security.protocol = SSL

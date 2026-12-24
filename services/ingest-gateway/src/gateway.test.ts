@@ -122,6 +122,22 @@ describe("health", () => {
     ready = true;
     expect((await app.inject({ url: "/readyz" })).statusCode).toBe(200);
   });
+
+  it("refuses telemetry at once while not ready and names its region", async () => {
+    let ready = false;
+    const send = vi.fn(async () => []);
+    const app = buildGateway({ producer: { send }, idempotency: new MemoryIdempotencyStore(1000), isReady: () => ready, region: "eu-1" });
+    const post = (key: string) =>
+      app.inject({ method: "POST", url: "/v1/telemetry", payload: fix, headers: { "idempotency-key": key } });
+    const refused = await post("k-1");
+    expect(refused.statusCode).toBe(503);
+    expect(send).not.toHaveBeenCalled();
+    expect((await app.inject({ url: "/readyz" })).json()).toEqual({ status: "kafka unavailable", region: "eu-1" });
+    ready = true;
+    const ok = await post("k-2");
+    expect(ok.statusCode).toBe(202);
+    expect(ok.json()).toMatchObject({ accepted: 1, region: "eu-1" });
+  });
 });
 
 describe("MemoryIdempotencyStore", () => {
