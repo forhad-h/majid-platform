@@ -1,0 +1,147 @@
+# Production deployment guide
+
+How to take Ibn Majid from this repository to a production environment on AWS,
+one region or several. Every step uses files in this repository; the sections say
+which. **None of this has been applied to a real cloud yet:** the Terraform is
+validated, the chart installs and passes its checks on kind, and the multi-region
+and chaos behaviour was measured on one machine
+([chaos report](chaos-reports/2026-12-24.md)). Treat the first real deployment as
+the test of this guide.
+
+## What you need
+
+| What | Why | Where it is used |
+| --- | --- | --- |
+| An AWS account and an S3 bucket for Terraform state | the network, EKS, MSK and ElastiCache | `deploy/terraform/aws` |
+| A container registry (GHCR by default) | the two images | `deploy/kustomize/overlays/prod/values.yaml` |
+| TimescaleDB (managed, such as Timescale Cloud, or self-run) with PostGIS and h3 | positions and history | `DATABASE_URL` |
+| ClickHouse (managed or self-run) | 400-day analytics | `CLICKHOUSE_URL` |
+| A schema registry (Redpanda's, Confluent's or Apicurio) | v2 Protobuf telemetry | `SCHEMA_REGISTRY_URL` |
+| An MQTT broker (EMQX) if vehicles use MQTT | the fleet bridge | `MQTT_URL` |
+| HashiCorp Vault with the Kubernetes auth method | `DATABASE_URL` and `CLICKHOUSE_PASSWORD` | the chart's `secrets.vault` |
+| Argo CD | GitOps sync of the overlays | `deploy/argocd` |
+| An OpenTelemetry Collector and OpenObserve (or any OTLP backend) | traces, metrics, logs | `otel.endpoint` |
+| A device CA you control | mTLS device identity | the gateway's `GATEWAY_TLS_*` |
+
+TimescaleDB, ClickHouse, the schema registry, EMQX and Vault are not in the
+Terraform yet; bring them up with your usual tooling before the chart.
+
+## 1. Infrastructure (Terraform)
+
+```bash
+cd deploy/terraform/aws
+cp staging.tfvars.example prod.tfvars        # region, environment, sizes
+terraform init -backend-config="bucket=<state bucket>" -backend-config="key=majid/prod.tfstate" -backend-config="region=<region>"
+terraform plan -var-file=prod.tfvars
+terraform apply -var-file=prod.tfvars
+terraform output                             # cluster_name, msk_bootstrap_brokers, redis_url
+aws eks update-kubeconfig --name "$(terraform output -raw cluster_name)"
+```
+
+MSK is created with `auto.create.topics.enable = false`; the chart's setup job
+creates the topics. Sizing: the load test stored about 60,000 events a second on 4
+CPUs running everything ([baseline](load-tests/2026-12-23-baseline.md)), with
+TimescaleDB the largest consumer; size the database first.
+
+## 2. Images
+
+```bash
+docker build -t ghcr.io/<owner>/majid-services:<version> .
+docker build -f deploy/docker/web.Dockerfile -t ghcr.io/<owner>/majid-web:<version> .
+docker push ghcr.io/<owner>/majid-services:<version>
+docker push ghcr.io/<owner>/majid-web:<version>
+```
+
+Set the repositories and tag in `deploy/kustomize/overlays/prod/values.yaml`.
+
+## 3. Secrets (Vault)
+
+Write the two values the services need, and a role for the `majid` namespace:
+
+```bash
+vault kv put secret/majid/prod DATABASE_URL='postgres://...' CLICKHOUSE_PASSWORD='...'
+vault write auth/kubernetes/role/majid bound_service_account_names=default \
+  bound_service_account_namespaces=majid policies=majid-read ttl=1h
+```
+
+With `secrets.vault.enabled`, the Vault Agent injector writes them to
+`/vault/secrets/env` and every container sources it at start
+([ADR 0014](adr/0014-kubernetes.md)).
+
+## 4. Configure the prod overlay
+
+In `deploy/kustomize/overlays/prod/values.yaml`, replace the placeholders:
+`external.kafkaBrokers` (from `msk_bootstrap_brokers`), `external.redisUrl` (from
+`redis_url`), the schema registry, ClickHouse and MQTT addresses, the ingress host
+and `otel.endpoint`. `KAFKA_SSL: "true"` is already set for MSK.
+
+Device identity: the gateway terminates mTLS itself (`GATEWAY_TLS=mtls`, files in
+`GATEWAY_TLS_DIR`). Put the gateway certificate, its key and your device CA in a
+Secret mounted there, and route device traffic to the gateway with TLS passthrough
+(a Network Load Balancer, or an ingress in passthrough mode), not through a
+TLS-terminating ingress. Register each device in every region it may reach:
+
+```bash
+DATABASE_URL=... npm run devices -- add van-0001 --source fleet-http --pin <certificate sha256> --public-key <ed25519 public key, base64>
+```
+
+## 5. Install with Argo CD
+
+```bash
+kubectl apply -n argocd -f deploy/argocd/argocd-cm-patch.yaml   # merge into argocd-cm
+kubectl apply -n argocd -f deploy/argocd/project.yaml -f deploy/argocd/majid-prod.yaml
+```
+
+`majid-prod` follows the `prod` branch and syncs when someone presses Sync. The
+chart's setup job migrates the database, creates the topics, registers the
+schema and creates the ClickHouse tables; every service waits for it.
+
+Without Argo CD: `kubectl kustomize --enable-helm deploy/kustomize/overlays/prod | kubectl apply -f -`.
+
+## 6. More than one region
+
+Repeat steps 1 to 5 per region (one EKS cluster, MSK and Redis each), then for
+each region's release:
+
+1. Set `region.name` and `region.all` (the same list everywhere).
+2. Write one MirrorMaker 2 properties file for all regions with
+   `mirrorMaker2Properties` from `bayt-al-hikma/failover` (each region's MSK
+   bootstrap servers, `security.protocol = SSL` per region), and set
+   `region.mirror.enabled` and `region.mirror.properties`. Example:
+   `deploy/helm/majid/values-region-example.yaml`.
+3. Give edge agents every region's gateway in order of preference:
+   `EDGE_GATEWAY_URLS=eu=https://eu.example:8443/v1/telemetry,us=https://us.example:8443/v1/telemetry`.
+
+Each region then stores the whole fleet, devices fail over between regions on
+their own, and MirrorMaker 2 restarts itself when its copies stop moving
+([ADR 0016](adr/0016-multi-region.md), [ADR 0017](adr/0017-chaos.md)). The schema
+registry, geofences and devices are still per region; keep them the same in
+every region.
+
+## 7. Check it
+
+| Check | How | Expect |
+| --- | --- | --- |
+| Pods ready | `kubectl get pods -n majid` | all `Running`, setup job `Completed` |
+| A fix end to end | post one to the gateway, read `/v1/assets/<key>/history` from the query API | the fix, within seconds |
+| Gateway readiness | `GET /readyz` on each gateway | `200 {"status":"ready","region":...}` |
+| Copies flowing | `rpk topic consume <other-region>.telemetry.raw` or the MirrorMaker 2 probe | new records every second |
+| Telemetry | OpenObserve, the overview dashboard (`make obs-dashboards` imports it) | requests, stored fixes, no errors |
+| Chaos | Chaos Mesh with `deploy/chaos/*.yaml`, one at a time | the outcomes in `deploy/chaos/README.md` |
+
+## Runbook
+
+| Situation | What to do |
+| --- | --- |
+| A region is down | Nothing at once: devices with `EDGE_GATEWAY_URLS` move within seconds and buffer otherwise. When it is back, its MirrorMaker 2 and writer catch up; check the copies are moving. |
+| A region is behind (fixes missing there only) | Look at its MirrorMaker 2: the liveness probe restarts it when no copy has moved for about 30 s; restart it by hand if the probe is off. |
+| Messages on the DLQ | `npm run dlq -- list`, fix the cause, `npm run dlq -- replay --error TEXT --yes`. |
+| A device is lost or compromised | `npm run devices -- revoke <id>` in every region; `npm run devices -- audit` shows who changed what. |
+| The writer falls behind | Add writer replicas (up to the partition count, 12) and check TimescaleDB CPU first. |
+
+## Not covered yet
+
+- TimescaleDB, ClickHouse, the schema registry, EMQX and Vault in Terraform.
+- A health-checked DNS record (Route 53 failover) for clients that can't fail over themselves.
+- A shared schema registry and replicated geofence and device changes across regions.
+- Network policies, and an image signing and scanning step.

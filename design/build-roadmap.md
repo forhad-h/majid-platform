@@ -1,6 +1,6 @@
 # Ibn Majid build roadmap
 
-This turns the five phases in the README (section 9) into small plans. Each plan
+This turns the five phases in the specification ([spec.md](spec.md), section 9) into small plans. Each plan
 ends in something you can run and show. The order puts a live, end-to-end slice
 first and saves the heavy items (multi-region, chaos) for the end, once there is a
 working system worth making resilient.
@@ -12,7 +12,7 @@ as plain SQL) so the two can be aligned or merged into shared packages later.
 
 Status key: ✅ done · 🔜 next · ⬜ planned
 
-| # | Plan | README phase | Status |
+| # | Plan | Spec phase | Status |
 |---|---|---|---|
 | 00 | Monorepo scaffold and dev stack | 1 | ✅ |
 | 01 | Live slice: OpenSky → Kafka → TimescaleDB, plus ingestion gateway | 1 | ✅ |
@@ -32,7 +32,7 @@ Status key: ✅ done · 🔜 next · ⬜ planned
 | 15 | Kubernetes and infrastructure as code | 4 | ✅ (not applied to a cloud) |
 | 16 | Multi-region active-active and failover | 4 | ✅ (three regions on one machine, not a cloud) |
 | 17 | Chaos scenarios | 4 | ✅ (multi-region faults on local regions; two Chaos Mesh experiments on kind) |
-| 18 | Production polish: ADRs, guides, published reports | 5 | ⬜ |
+| 18 | Production polish: ADRs, guides, published reports | 5 | ✅ |
 
 ---
 

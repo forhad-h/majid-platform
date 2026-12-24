@@ -1,5 +1,5 @@
 /**
- * Kafka topic names. These mirror the topics named in README section 7.
+ * Kafka topic names. These mirror the topics named in design/spec.md section 7.
  * Keep this the single source of truth; services import from here.
  */
 export const Topics = {
