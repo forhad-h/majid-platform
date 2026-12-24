@@ -1,5 +1,5 @@
 import * as A from "@automerge/automerge";
-import { withTransaction, type Pool } from "@majid/db";
+import { appendAudit, withTransaction, type Pool } from "@majid/db";
 import { LamportClock, changesSince, decodeChanges, encodeChanges, mergeChanges, stableJson } from "bayt-al-hikma/crdt";
 import { conflictsIn, newAssetDoc, type AssetStateDoc } from "./doc.ts";
 
@@ -58,7 +58,11 @@ export class SyncRejected extends Error {}
 export class PgEdgeSync {
   constructor(private readonly pool: Pool) {}
 
-  async sync(assetKey: string, deviceId: string | null, req: SyncRequest): Promise<SyncResponse> {
+  /**
+   * Merges an edge's changes. With `audit` (the dispatch console's syncs, not the
+   * vehicles'), a sync that changes the document also goes into the audit log.
+   */
+  async sync(assetKey: string, deviceId: string | null, req: SyncRequest, audit?: { actor: string; details?: Record<string, unknown> }): Promise<SyncResponse> {
     let incoming: Uint8Array[];
     try {
       incoming = decodeChanges(req.changes);
@@ -103,6 +107,15 @@ export class PgEdgeSync {
                       AND external_id = substr($1, length(split_part($1, ':', 1)) + 2)), $1, $2, $3, $4)`,
           [assetKey, deviceId ?? "unregistered", JSON.stringify(op), req.lamport],
         );
+        if (audit) {
+          await appendAudit(client, {
+            actor: audit.actor,
+            action: "asset_state.edited",
+            resourceType: "asset_state",
+            resourceId: assetKey,
+            details: { ...audit.details, edge: deviceId, changes: added.length, heads_after: after, conflicts: Object.keys(conflicts) },
+          });
+        }
       }
       return { lamport, heads: after, changes: encodeChanges(changesSince(doc, req.heads)), conflicts: Object.keys(conflicts) };
     });

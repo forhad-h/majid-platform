@@ -10,7 +10,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { FastifyInstance } from "fastify";
-import { createPool, migrate, type Pool } from "@majid/db";
+import { createPool, listAudit, migrate, type Pool } from "@majid/db";
 import { PgEdgeSync, type SyncResponse } from "@majid/edge-sync";
 import { replayAsset } from "../../packages/edge-sync/src/replay.ts";
 import { buildGateway } from "../../services/ingest-gateway/src/app.ts";
@@ -45,7 +45,7 @@ const consoleSender: SyncSender = async (req) => {
   const r = await api.inject({
     method: "POST",
     url: `/v1/assets/${ASSET}/state/sync`,
-    headers: { "x-console-id": "dispatch-1" },
+    headers: { "x-console-id": "dispatch-1", "x-majid-actor": "dispatcher.ana" },
     payload: req,
   });
   if (r.statusCode !== 200) throw new Error(`${r.statusCode} ${r.body}`);
@@ -167,5 +167,15 @@ describe("two edges diverge offline and converge on reconnect", () => {
     expect(r.statusCode).toBe(422);
     const anon = await gateway.inject({ method: "POST", url: "/v1/edge/sync", payload: { lamport: 1, heads: [], changes: [] } });
     expect(anon.statusCode).toBe(401);
+  });
+});
+
+describe("the dispatch console's edits", () => {
+  it("go into the audit log; the vehicles' syncs do not", async () => {
+    const rows = await listAudit(pool, { resourceType: "asset_state", resourceId: ASSET });
+    expect(rows.length).toBeGreaterThan(0);
+    expect(rows.every((r) => r.action === "asset_state.edited" && r.actor === "api:dispatcher.ana")).toBe(true);
+    expect(rows.every((r) => r.details?.edge === "console:dispatch-1" && r.details?.actor_verified === false)).toBe(true);
+    expect(rows[0]!.details?.changes).toBeGreaterThan(0);
   });
 });
