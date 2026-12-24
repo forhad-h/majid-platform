@@ -29,6 +29,26 @@ config:
 otel:
   endpoint: ""
 
+# Multi-region, active-active (plan 16). Leave `name` empty for one region. With
+# a name, this release is one region: its writer, position cache and analytics sink
+# read every region's telemetry (the local topic and the copies), and its alert
+# engine only the local one. `mirror` runs MirrorMaker 2, which pulls the other
+# regions' telemetry.raw into this region's Kafka. Example: values-region-example.yaml.
+region:
+  name: ""
+  # Every region's name, this one included, e.g. [eu, us, ap].
+  all: []
+  mirror:
+    enabled: false
+    image: apache/kafka:3.9.1
+    # One MirrorMaker 2 properties file for every region (the same in each release;
+    # this release drives only the copies into region.name). Write it with
+    # mirrorMaker2Properties from bayt-al-hikma/failover.
+    properties: ""
+    resources:
+      requests: { cpu: 100m, memory: 512Mi }
+      limits: { memory: 1Gi }
+
 # Where the data stores are when infra.enabled is false.
 external:
   kafkaBrokers: ""

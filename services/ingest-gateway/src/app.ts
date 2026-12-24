@@ -83,6 +83,8 @@ export interface GatewayOptions {
   encode?: TelemetryEncoder;
   idempotency: IdempotencyStore;
   isReady?: () => boolean;
+  /** This gateway's region (plan 16), echoed in /readyz and accepted responses so clients see where they landed. */
+  region?: string;
   maxBatch?: number;
   logger?: FastifyServerOptions["logger"];
   /** Fastify's https options for mTLS (see main.ts); the gateway itself only reads the peer certificate. */
@@ -130,7 +132,7 @@ export function buildGateway(opts: GatewayOptions): FastifyInstance {
   app.get("/healthz", async () => ({ status: "ok" }));
   app.get("/readyz", async (_req, reply) => {
     const ready = opts.isReady?.() ?? true;
-    return reply.code(ready ? 200 : 503).send({ status: ready ? "ready" : "kafka unavailable" });
+    return reply.code(ready ? 200 : 503).send({ status: ready ? "ready" : "kafka unavailable", ...(opts.region ? { region: opts.region } : {}) });
   });
 
   // Imported once per public key; a registry change brings a new key string.
@@ -179,6 +181,12 @@ export function buildGateway(opts: GatewayOptions): FastifyInstance {
     }
     // The produce span's context rides in every message's headers, so the writer's
     // spans join this request's trace.
+    // Cut off from Kafka: refuse at once, so a device fails over to another region
+    // instead of waiting out the producer's retries (plan 16).
+    if (opts.isReady && !opts.isReady()) {
+      eventsCounter.add(events.length, { outcome: "unavailable" });
+      return { status: 503, body: { error: "unavailable", detail: "telemetry backbone unavailable, retry later" } };
+    }
     const produce = tracer.startSpan(`${Topics.TelemetryRaw} publish`, {
       kind: SpanKind.PRODUCER,
       attributes: { "messaging.system": "kafka", "messaging.destination.name": Topics.TelemetryRaw, "messaging.batch.message_count": events.length },
@@ -200,7 +208,8 @@ export function buildGateway(opts: GatewayOptions): FastifyInstance {
       produce.end();
     }
     eventsCounter.add(events.length, { outcome: "accepted" });
-    return { status: 202, body: { accepted: events.length, event_ids: events.map((e) => e.event_id) } };
+    const region = opts.region ? { region: opts.region } : {};
+    return { status: 202, body: { accepted: events.length, event_ids: events.map((e) => e.event_id), ...region } };
   }
 
   const rateLimitRps = opts.rateLimitRps ?? 50;

@@ -1,0 +1,58 @@
+{{- /* MirrorMaker 2 for this region (plan 16): pulls the other regions' telemetry.raw into this region's Kafka. */ -}}
+{{- if .Values.region.mirror.enabled }}
+{{- if not .Values.region.name }}{{ fail "region.mirror.enabled needs region.name" }}{{ end }}
+{{- if not .Values.region.mirror.properties }}{{ fail "region.mirror.enabled needs region.mirror.properties" }}{{ end }}
+{{- if not (has .Values.region.name .Values.region.all) }}{{ fail "region.name must be one of region.all" }}{{ end }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Release.Name }}-mirrormaker
+  labels:
+    {{- include "majid.labels" . | nindent 4 }}
+    app.kubernetes.io/name: mirrormaker
+data:
+  mm2.properties: |
+    {{- .Values.region.mirror.properties | nindent 4 }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Release.Name }}-mirrormaker
+  labels:
+    {{- include "majid.labels" . | nindent 4 }}
+    app.kubernetes.io/name: mirrormaker
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ .Release.Name }}
+      app.kubernetes.io/name: mirrormaker
+  template:
+    metadata:
+      labels:
+        {{- include "majid.labels" . | nindent 8 }}
+        app.kubernetes.io/name: mirrormaker
+      annotations:
+        checksum/config: {{ .Values.region.mirror.properties | sha256sum }}
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+      containers:
+        - name: mirrormaker
+          image: {{ .Values.region.mirror.image }}
+          command: ["/opt/kafka/bin/connect-mirror-maker.sh", "/etc/mm2/mm2.properties", "--clusters", {{ .Values.region.name | quote }}]
+          env:
+            - name: KAFKA_HEAP_OPTS
+              value: -Xms256m -Xmx768m
+          resources: {{- toYaml .Values.region.mirror.resources | nindent 12 }}
+          volumeMounts:
+            - name: config
+              mountPath: /etc/mm2
+              readOnly: true
+      volumes:
+        - name: config
+          configMap:
+            name: {{ .Release.Name }}-mirrormaker
+{{- end }}

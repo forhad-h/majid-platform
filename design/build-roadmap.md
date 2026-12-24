@@ -30,7 +30,7 @@ Status key: ✅ done · 🔜 next · ⬜ planned
 | 13 | Exactly-once: transactional outbox and DLQ replay | 4 | ✅ |
 | 14 | Observability: traces, metrics, dashboards | 5 | ✅ |
 | 15 | Kubernetes and infrastructure as code | 4 | ✅ (not applied to a cloud) |
-| 16 | Multi-region active-active and failover | 4 | ⬜ |
+| 16 | Multi-region active-active and failover | 4 | ✅ (three regions on one machine, not a cloud) |
 | 17 | Chaos scenarios | 4 | ⬜ |
 | 18 | Production polish: ADRs, guides, published reports | 5 | ⬜ |
 

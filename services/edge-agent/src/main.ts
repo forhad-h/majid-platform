@@ -17,7 +17,7 @@ import { importSigningKey } from "bayt-al-hikma/signing";
 import { EdgeAgent } from "./agent.ts";
 import { FixBuffer } from "./buffer.ts";
 import { EdgeAssetState } from "./state.ts";
-import { httpsSender, httpsSyncSender } from "./transport.ts";
+import { failoverSender, failoverSyncSender, gatewayPool, httpsSender, httpsSyncSender } from "./transport.ts";
 import { Uploader } from "./uploader.ts";
 
 const log = pino({ name: "edge-agent" });
@@ -34,31 +34,37 @@ const agent = new EdgeAgent(
   key,
   buffer,
 );
+const tls = {
+  ca: readFileSync(`${pki}/device-ca.crt`),
+  cert: readFileSync(`${pki}/devices/${deviceId}.crt`),
+  key: readFileSync(`${pki}/devices/${deviceId}.key`),
+};
+// EDGE_GATEWAY_URLS (plan 16): regional gateways in order of preference,
+// `eu=https://eu.example:8080/v1/telemetry,us=https://...`; the agent fails over
+// between them. Otherwise it talks to the one gateway at EDGE_GATEWAY_URL.
+const pool = env.EDGE_GATEWAY_URLS
+  ? gatewayPool({
+      urls: env.EDGE_GATEWAY_URLS,
+      tls,
+      intervalMs: Number(env.EDGE_HEALTH_MS ?? 2000),
+      onSwitch: (e) => log.warn({ from: e.from?.name, to: e.to.name, reason: e.reason, detail: e.detail }, `gateway ${e.reason} to ${e.to.name}`),
+    }).start()
+  : undefined;
+const gatewayUrl = new URL(env.EDGE_GATEWAY_URL ?? "https://localhost:8080/v1/telemetry");
 const uploader = new Uploader(
   buffer,
-  httpsSender({
-    url: env.EDGE_GATEWAY_URL ?? "https://localhost:8080/v1/telemetry",
-    ca: readFileSync(`${pki}/device-ca.crt`),
-    cert: readFileSync(`${pki}/devices/${deviceId}.crt`),
-    key: readFileSync(`${pki}/devices/${deviceId}.key`),
-  }),
+  pool ? failoverSender(pool, tls) : httpsSender({ url: gatewayUrl.toString(), ...tls }),
   deviceId,
   Number(env.EDGE_BATCH ?? 500),
   log,
 );
 
-const gatewayUrl = new URL(env.EDGE_GATEWAY_URL ?? "https://localhost:8080/v1/telemetry");
 const state = new EdgeAssetState(bufferPath, deviceId);
-const syncSend = httpsSyncSender({
-  url: new URL("/v1/edge/sync", gatewayUrl).toString(),
-  ca: readFileSync(`${pki}/device-ca.crt`),
-  cert: readFileSync(`${pki}/devices/${deviceId}.crt`),
-  key: readFileSync(`${pki}/devices/${deviceId}.key`),
-});
+const syncSend = pool ? failoverSyncSender(pool, tls) : httpsSyncSender({ url: new URL("/v1/edge/sync", gatewayUrl).toString(), ...tls });
 
 const intervalMs = Number(env.EDGE_INTERVAL_MS ?? 1000);
 const uploadMs = Number(env.EDGE_UPLOAD_MS ?? 2000);
-log.info({ deviceId, bufferPath, pending: buffer.pending(), intervalMs, uploadMs }, "edge agent started");
+log.info({ deviceId, bufferPath, pending: buffer.pending(), intervalMs, uploadMs, regions: pool?.status().map((r) => r.name) }, "edge agent started");
 
 const rec = setInterval(
   () =>
@@ -85,13 +91,14 @@ const up = setInterval(() => {
     .catch((err) => log.error({ err: String(err) }, "upload error"))
     .finally(() => (uploading = false));
 }, uploadMs);
-const stats = setInterval(() => log.info({ recorded: agent.recorded, pending: buffer.pending(), dropped: buffer.dropped, ...uploader.stats }, "progress"), 15_000);
+const stats = setInterval(() => log.info({ recorded: agent.recorded, pending: buffer.pending(), dropped: buffer.dropped, ...uploader.stats, region: pool?.current().name }, "progress"), 15_000);
 
 function stop() {
   clearInterval(rec);
   clearInterval(up);
   clearInterval(stats);
   clearInterval(sync);
+  pool?.stop();
   buffer.close();
   state.close();
   process.exit(0);

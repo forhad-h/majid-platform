@@ -1,8 +1,9 @@
 import { readFileSync } from "node:fs";
 import { startServiceTelemetry } from "@majid/telemetry";
+import { Topics } from "@majid/contracts";
 import { PgEdgeSync } from "@majid/edge-sync";
 import { createPool } from "@majid/db";
-import { createIdempotentProducer, createKafka, telemetryEncoderFromEnv } from "@majid/kafka";
+import { createIdempotentProducer, createKafka, regionFromEnv, telemetryEncoderFromEnv } from "@majid/kafka";
 import { createRedis } from "@majid/positions";
 import { buildGateway } from "./app.ts";
 import { loadConfig } from "./config.ts";
@@ -21,6 +22,31 @@ producer.on(producer.events.CONNECT, () => (connected = true));
 producer.on(producer.events.DISCONNECT, () => (connected = false));
 await producer.connect();
 
+// The producer stays "connected" while its brokers are gone, so a probe asks a
+// broker for the telemetry topic every GATEWAY_PROBE_MS. Without an answer the
+// gateway reads as not ready and refuses publishes at once (plan 16): devices
+// then fail over to another region instead of waiting out producer retries.
+const probe = createKafka("ingest-gateway-probe", { retry: { retries: 0 }, connectionTimeout: 1000, requestTimeout: 1500 }).admin();
+let brokerAnswered = false;
+let probing = false;
+const probeBroker = async () => {
+  if (probing) return;
+  probing = true;
+  try {
+    await Promise.race([
+      probe.connect().then(() => probe.fetchTopicMetadata({ topics: [Topics.TelemetryRaw] })),
+      new Promise((_, reject) => setTimeout(() => reject(new Error("probe timed out")), 2000)),
+    ]);
+    brokerAnswered = true;
+  } catch {
+    brokerAnswered = false;
+  } finally {
+    probing = false;
+  }
+};
+await probeBroker();
+setInterval(() => void probeBroker(), Number(process.env.GATEWAY_PROBE_MS ?? 2000)).unref();
+
 // Redis (default) lets any replica answer a retry and holds rate limits per device
 // across replicas; memory is for a single gateway without Redis.
 const redis = config.idempotency === "redis" || config.rateLimitRps > 0 ? createRedis() : null;
@@ -36,7 +62,8 @@ const app = buildGateway({
   producer,
   encode,
   idempotency,
-  isReady: () => connected,
+  isReady: () => connected && brokerAnswered,
+  region: regionFromEnv()?.region,
   logger: { level: process.env.LOG_LEVEL ?? "info" },
   rateLimiter: redis && config.rateLimitRps > 0 ? new RedisRateLimiter(redis) : undefined,
   rateLimitRps: config.rateLimitRps,

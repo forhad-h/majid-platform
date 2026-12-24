@@ -1,5 +1,6 @@
 import { Kafka, logLevel, type KafkaConfig, type Producer } from "kafkajs";
-import { DevTopicConfig, type TopicName, type TopicSettings } from "@majid/contracts";
+import { DevTopicConfig, Topics, type TopicName, type TopicSettings } from "@majid/contracts";
+import { regionalTopics } from "bayt-al-hikma/failover";
 
 export * from "kafkajs";
 
@@ -30,10 +31,49 @@ export function createIdempotentProducer(kafka: Kafka): Producer {
   return kafka.producer({ idempotent: true, maxInFlightRequests: 1, allowAutoTopicCreation: false });
 }
 
+/**
+ * Multi-region settings (plan 16): MAJID_REGION names this region and MAJID_REGIONS
+ * every region, comma separated. Unset, the platform runs as one region.
+ */
+export interface RegionSettings {
+  region: string;
+  regions: string[];
+}
+
+export function regionFromEnv(env: NodeJS.ProcessEnv = process.env): RegionSettings | null {
+  const region = env.MAJID_REGION?.trim();
+  if (!region) return null;
+  const regions = (env.MAJID_REGIONS ?? region)
+    .split(",")
+    .map((r) => r.trim())
+    .filter(Boolean);
+  if (!regions.includes(region)) throw new Error(`MAJID_REGION ${region} is not in MAJID_REGIONS (${regions.join(", ")})`);
+  return { region, regions };
+}
+
+/**
+ * The topics that carry every region's telemetry: the local `telemetry.raw` and,
+ * with several regions, MirrorMaker 2's copies of the others (`a.telemetry.raw`).
+ * The writer, position cache and analytics sink read all of them, so each region
+ * stores and shows the whole fleet. The alert engine reads only the local topic,
+ * so one fix raises its alerts in one region.
+ */
+export function telemetryTopics(env: NodeJS.ProcessEnv = process.env): string[] {
+  const r = regionFromEnv(env);
+  return r ? regionalTopics(Topics.TelemetryRaw, r.region, r.regions) : [Topics.TelemetryRaw];
+}
+
+/** The topic layout to create: the dev topics plus, with several regions, the telemetry copies. */
+export function topicLayout(env: NodeJS.ProcessEnv = process.env): Record<string, TopicSettings> {
+  const layout: Record<string, TopicSettings> = { ...DevTopicConfig };
+  for (const t of telemetryTopics(env)) layout[t] ??= DevTopicConfig[Topics.TelemetryRaw];
+  return layout;
+}
+
 /** Create the dev topics if they are missing. Safe to run repeatedly. */
 export async function ensureTopics(
   kafka: Kafka,
-  topics: Partial<Record<TopicName, TopicSettings>> = DevTopicConfig,
+  topics: Partial<Record<TopicName, TopicSettings>> | Record<string, TopicSettings> = topicLayout(),
   replicationFactor = 1,
 ): Promise<string[]> {
   const admin = kafka.admin();

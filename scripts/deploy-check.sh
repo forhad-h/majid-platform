@@ -13,6 +13,7 @@ helm lint deploy/helm/majid
 helm template majid deploy/helm/majid | conform -
 helm template majid deploy/helm/majid --set secrets.vault.enabled=true | conform -
 helm template majid deploy/helm/majid -f deploy/kustomize/overlays/prod/values.yaml | conform -
+helm template majid deploy/helm/majid -f deploy/kustomize/overlays/prod/values.yaml -f deploy/helm/majid/values-region-example.yaml | conform -
 for overlay in dev prod; do
   kubectl kustomize --enable-helm deploy/kustomize/overlays/$overlay | conform -
 done

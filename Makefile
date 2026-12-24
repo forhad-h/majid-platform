@@ -80,6 +80,20 @@ dlq: ## List the telemetry DLQ (npm run dlq -- replay --error TEXT --yes to send
 edge-replay: ## Merge two divergent edges' changes in both orders and show they converge (npm run edge-replay -- --asset KEY for a stored asset)
 	npm run edge-replay
 
+COMPOSE_REGIONS := docker compose -f infra/compose/docker-compose.regions.yml
+
+.PHONY: regions-up
+regions-up: ## Start three regions on this machine: a Redpanda and a MirrorMaker 2 each, one shared Postgres and Redis
+	$(COMPOSE_REGIONS) up -d --wait
+
+.PHONY: regions-demo
+regions-demo: ## Kill region a under load, fail over, restore it, check every region has every fix (.tmp/regions/report.json)
+	npm run regions:demo
+
+.PHONY: regions-down
+regions-down: ## Stop the three regions and delete their data
+	$(COMPOSE_REGIONS) down -v
+
 .PHONY: obs-up
 obs-up: ## Start the shared Collector + OpenObserve (UI :5080) and forward TimescaleDB, Redis and Redpanda logs to it
 	$(COMPOSE_OBS) up -d openobserve otel-collector

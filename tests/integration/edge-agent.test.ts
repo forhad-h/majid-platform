@@ -23,7 +23,7 @@ import { TelemetryWriter } from "../../services/telemetry-writer/src/consumer.ts
 import { TelemetryRepository } from "../../services/telemetry-writer/src/repository.ts";
 import { EdgeAgent } from "../../services/edge-agent/src/agent.ts";
 import { FixBuffer } from "../../services/edge-agent/src/buffer.ts";
-import { httpsSender } from "../../services/edge-agent/src/transport.ts";
+import { failoverSender, gatewayPool, httpsSender } from "../../services/edge-agent/src/transport.ts";
 import { Uploader, type SendBatch } from "../../services/edge-agent/src/uploader.ts";
 
 const run = `${Date.now().toString(36)}${Math.floor(Math.random() * 1e6).toString(36)}`;
@@ -157,5 +157,66 @@ describe("edge agent through a 10-minute outage", () => {
     expect(rows.rows.every((r) => r.signature?.startsWith("ed25519:"))).toBe(true);
     expect(rows.rows[599]!.ts.getTime() - rows.rows[0]!.ts.getTime()).toBe(599_000);
     buffer.close();
+  });
+});
+
+describe("edge agent with regional gateways (plan 16)", () => {
+  it("fails over when a region refuses connections or answers 503, and says where each batch landed", async () => {
+    const tlsServer = {
+      https: {
+        key: readFileSync(join(pki, "gateway.key")),
+        cert: readFileSync(join(pki, "gateway.crt")),
+        ca: readFileSync(join(pki, "device-ca.crt")),
+        requestCert: true,
+        rejectUnauthorized: true,
+      },
+    };
+    const registry = new PgDeviceRegistry(pool, 0);
+    let bReady = true;
+    const regional = (region: string, isReady: () => boolean) =>
+      buildGateway({ producer, idempotency: new MemoryIdempotencyStore(60_000), devices: registry, https: tlsServer, region, isReady });
+    const a = regional("a", () => true);
+    const b = regional("b", () => bReady);
+    const c = regional("c", () => true);
+    for (const g of [a, b, c]) await g.listen({ host: "127.0.0.1", port: 0 });
+    const url = (g: FastifyInstance) => `https://localhost:${(g.server.address() as AddressInfo).port}/v1/telemetry`;
+    const tls = {
+      ca: readFileSync(join(pki, "device-ca.crt")),
+      cert: readFileSync(join(pki, "devices", `${DEVICE}.crt`)),
+      key: readFileSync(join(pki, "devices", `${DEVICE}.key`)),
+    };
+    const regions = gatewayPool({ urls: `a=${url(a)},b=${url(b)},c=${url(c)}`, tls, intervalMs: 60_000 });
+    const send = failoverSender(regions, tls);
+    const agent = new EdgeAgent(
+      { deviceId: DEVICE, source: SOURCE, externalId: DEVICE, assetType: "vehicle" },
+      await importSigningKey(readFileSync(join(pki, "devices", `${DEVICE}.ed25519`), "utf8")),
+      new FixBuffer(join(work, "regions.sqlite")),
+    );
+    const fix = async (s: number) => [await agent.record(Date.now() - 60_000 + s * 1000)];
+    try {
+      await regions.checkAll();
+      expect(await send(await fix(1), "r-1")).toMatchObject({ status: 202, region: "a", body: { region: "a" } });
+
+      // Region a goes away: the next batch lands in b with no wait for a health check.
+      await a.close();
+      expect(await send(await fix(2), "r-2")).toMatchObject({ status: 202, region: "b" });
+      expect(regions.current().name).toBe("b");
+
+      // Region b loses its Kafka (readyz and publishes answer 503): c takes over.
+      bReady = false;
+      expect(await send(await fix(3), "r-3")).toMatchObject({ status: 202, region: "c" });
+      expect(regions.switches.map((e) => `${e.from?.name}->${e.to.name} ${e.reason}`)).toEqual(["a->b failover", "b->c failover"]);
+      // Health checks agree: a and b are down.
+      await regions.checkAll();
+      expect(regions.status().map((r) => [r.name, r.healthy])).toEqual([
+        ["a", false],
+        ["b", false],
+        ["c", true],
+      ]);
+    } finally {
+      regions.stop();
+      await b.close();
+      await c.close();
+    }
   });
 });
