@@ -7,7 +7,7 @@
  * The brokers come from infra/compose/docker-compose.regions.yml (`make regions-up`).
  */
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
-import { createWriteStream, existsSync, mkdirSync, readFileSync } from "node:fs";
+import { createWriteStream, existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { decodeTelemetryMessage } from "@majid/contracts";
 import { createPool, migrate, type Pool } from "@majid/db";
@@ -15,6 +15,10 @@ import { createKafka, ensureTopics, registerTelemetrySchema, schemaRegistryFromE
 import { importSigningKey } from "bayt-al-hikma/signing";
 import { sourceRegionOf } from "bayt-al-hikma/failover";
 import { PgDeviceRegistry } from "../../services/ingest-gateway/src/devices.ts";
+import { EdgeAgent } from "../../services/edge-agent/src/agent.ts";
+import { FixBuffer } from "../../services/edge-agent/src/buffer.ts";
+import { failoverSender, gatewayPool } from "../../services/edge-agent/src/transport.ts";
+import { Uploader, type SendBatch } from "../../services/edge-agent/src/uploader.ts";
 import { PG_PORT, PORTS, REGIONS, regionEnv, type Region } from "./topology.ts";
 
 const ROOT = resolve(import.meta.dirname, "../..");
@@ -56,6 +60,12 @@ export class RegionStack {
   readonly pki: string;
   private readonly logs: string;
   private readonly procs = new Map<string, ChildProcess>();
+  private readonly stopping = new Set<string>();
+  /** Regions killed on purpose: their MirrorMaker 2 is not restarted while down. */
+  private readonly down = new Set<Region>();
+  private supervisor: ReturnType<typeof setInterval> | undefined;
+  /** Services that exited on their own and were started again, as Kubernetes would. */
+  readonly restarts: { service: string; at: number; code: number | null }[] = [];
   private readonly pools = new Map<Region, Pool>();
 
   constructor(
@@ -65,11 +75,21 @@ export class RegionStack {
     this.pki = join(workDir, "pki");
     this.logs = join(workDir, "logs");
     mkdirSync(this.logs, { recursive: true });
+    // If the script dies, take the services with it, so none is left holding a port.
+    process.once("exit", () => {
+      for (const [key, child] of this.procs) {
+        this.stopping.add(key);
+        child.kill("SIGKILL");
+      }
+    });
   }
 
   /** Each region's database (migrated), topics (with the other regions' copies) and schema. */
   async prepare(): Promise<void> {
     if (!existsSync(join(this.pki, "device-ca.crt"))) execFileSync("bash", ["scripts/dev-pki.sh", "init", this.pki], { cwd: ROOT, stdio: "ignore" });
+    // A certificate (never registered) to ask the gateways' /readyz with.
+    if (!existsSync(join(this.pki, "devices", "readiness-probe.crt")))
+      execFileSync("bash", ["scripts/dev-pki.sh", "device", "readiness-probe", this.pki], { cwd: ROOT, stdio: "ignore" });
     const admin = createPool(`postgres://majid:majid@localhost:${PG_PORT}/majid`, 1);
     try {
       for (const r of REGIONS) {
@@ -150,6 +170,7 @@ export class RegionStack {
           GATEWAY_PROBE_MS: "1000",
           WRITER_GROUP_ID: `majid-writer-${region}`,
           LOG_LEVEL: "warn",
+          KAFKA_LOG_LEVEL: process.env.KAFKA_LOG_LEVEL ?? "warn",
           TELEMETRY_ENCODING: "protobuf",
         }),
       },
@@ -157,7 +178,14 @@ export class RegionStack {
     });
     child.stdout!.pipe(out);
     child.stderr!.pipe(out);
-    child.once("exit", () => this.procs.delete(key));
+    child.once("exit", (code) => {
+      this.procs.delete(key);
+      if (this.stopping.delete(key)) return;
+      // Exited on its own (a crash): restart it, as Kubernetes would.
+      this.restarts.push({ service: key, at: Date.now(), code });
+      this.log(`${key} exited (${code}), restarting it`);
+      setTimeout(() => this.start(region, service), 1000);
+    });
     this.procs.set(key, child);
   }
 
@@ -165,6 +193,7 @@ export class RegionStack {
   async stop(region: Region, service: Service, signal: NodeJS.Signals = "SIGKILL"): Promise<void> {
     const child = this.procs.get(`${region}-${service}`);
     if (!child) return;
+    this.stopping.add(`${region}-${service}`);
     const gone = new Promise((r) => child.once("exit", r));
     child.kill(signal);
     await gone;
@@ -178,22 +207,44 @@ export class RegionStack {
 
   /** Answers /readyz 200 (its broker answers too). Uses the device CA's client certificate. */
   async waitGatewayReady(region: Region, device?: DeviceFiles, timeoutMs = 60_000): Promise<void> {
-    const tls = device?.tls ?? this.anyDeviceTls();
+    const tls = device?.tls ?? this.probeTls();
     await waitFor(`gateway ${region} ready`, () => httpsStatus(`https://localhost:${PORTS[region].gateway}/readyz`, tls).then((s) => s === 200), timeoutMs, 300);
   }
 
-  private anyDeviceTls(): DeviceFiles["tls"] {
+  private probeTls(): DeviceFiles["tls"] {
     const dir = join(this.pki, "devices");
-    const crt = execFileSync("ls", [dir], { encoding: "utf8" })
-      .split("\n")
-      .find((f) => f.endsWith(".crt"));
-    if (!crt) throw new Error("register a device first");
-    const id = crt.slice(0, -4);
-    return { ca: readFileSync(join(this.pki, "device-ca.crt")), cert: readFileSync(join(dir, `${id}.crt`)), key: readFileSync(join(dir, `${id}.key`)) };
+    return { ca: readFileSync(join(this.pki, "device-ca.crt")), cert: readFileSync(join(dir, "readiness-probe.crt")), key: readFileSync(join(dir, "readiness-probe.key")) };
+  }
+
+  /**
+   * Restarts a MirrorMaker 2 whose health check fails (no copy into its region
+   * moving), as Kubernetes does with its liveness probe in the chart.
+   */
+  superviseMirrors(everyMs = 5_000): void {
+    if (this.supervisor) return;
+    let busy = false;
+    this.supervisor = setInterval(() => {
+      if (busy) return;
+      busy = true;
+      try {
+        for (const r of REGIONS) {
+          if (this.down.has(r) || containerHealth(`mm2-${r}`) !== "unhealthy") continue;
+          this.restarts.push({ service: `${r}-mirrormaker`, at: Date.now(), code: null });
+          this.log(`${r}-mirrormaker unhealthy (no copy moving), restarting it`);
+          compose("restart", `mm2-${r}`);
+        }
+      } catch {
+        // a container that is not there right now
+      } finally {
+        busy = false;
+      }
+    }, everyMs);
+    this.supervisor.unref();
   }
 
   /** A whole region goes away at once: its broker and MirrorMaker 2 are killed, its services SIGKILLed. */
   async killRegion(region: Region): Promise<void> {
+    this.down.add(region);
     compose("kill", `redpanda-${region}`, `mm2-${region}`);
     await Promise.all([this.stop(region, "gateway"), this.stop(region, "writer")]);
   }
@@ -203,7 +254,26 @@ export class RegionStack {
     compose("start", `redpanda-${region}`);
     await waitFor(`broker ${region} healthy`, () => containerHealthy(`redpanda-${region}`), 90_000, 500);
     compose("start", `mm2-${region}`);
+    this.down.delete(region);
     await this.startRegion(region);
+  }
+
+  /** Freezes a region's broker: connections hang instead of failing, like a partition between it and its clients. */
+  pauseBroker(region: Region): void {
+    compose("pause", `redpanda-${region}`);
+  }
+
+  unpauseBroker(region: Region): void {
+    compose("unpause", `redpanda-${region}`);
+  }
+
+  /** Cuts a region off from the others (its broker and MirrorMaker 2 leave `wan`); its clients still reach it. */
+  partition(region: Region): void {
+    for (const svc of [`redpanda-${region}`, `mm2-${region}`]) execFileSync("docker", ["network", "disconnect", WAN, containerId(svc)], { stdio: "pipe" });
+  }
+
+  heal(region: Region): void {
+    for (const svc of [`redpanda-${region}`, `mm2-${region}`]) execFileSync("docker", ["network", "connect", "--alias", svc, WAN, containerId(svc)], { stdio: "pipe" });
   }
 
   /** Fixes stored in a region's database for one source. */
@@ -213,15 +283,28 @@ export class RegionStack {
   }
 
   async shutdown(): Promise<void> {
+    if (this.supervisor) clearInterval(this.supervisor);
     await Promise.all([...this.procs.keys()].map((k) => this.stop(k.slice(0, 1) as Region, k.slice(2) as Service, "SIGTERM")));
     await Promise.all([...this.pools.values()].map((p) => p.end().catch(() => {})));
   }
 }
 
-export function containerHealthy(service: string): boolean {
+const WAN = "majid-regions_wan";
+
+export function containerId(service: string): string {
   const id = execFileSync("docker", ["compose", "-f", COMPOSE_FILE, "ps", "-q", service], { encoding: "utf8" }).trim();
-  if (!id) return false;
-  return execFileSync("docker", ["inspect", "-f", "{{.State.Health.Status}}", id], { encoding: "utf8" }).trim() === "healthy";
+  if (!id) throw new Error(`${service} is not running`);
+  return id;
+}
+
+export function containerHealth(service: string): string {
+  const id = execFileSync("docker", ["compose", "-f", COMPOSE_FILE, "ps", "-q", service], { encoding: "utf8" }).trim();
+  if (!id) return "missing";
+  return execFileSync("docker", ["inspect", "-f", "{{.State.Health.Status}}", id], { encoding: "utf8" }).trim();
+}
+
+export function containerHealthy(service: string): boolean {
+  return containerHealth(service) === "healthy";
 }
 
 async function httpsStatus(url: string, tls: DeviceFiles["tls"]): Promise<number> {
@@ -306,4 +389,122 @@ export class Observer {
 export function percentile(sorted: readonly number[], p: number): number | null {
   if (sorted.length === 0) return null;
   return sorted[Math.min(sorted.length - 1, Math.floor((p / 100) * sorted.length))]!;
+}
+
+export interface Ack {
+  region: string;
+  at: number;
+}
+
+/**
+ * One edge agent as services/edge-agent runs it, recording a signed fix every
+ * `recordMs` and uploading every `uploadMs` to its regions in the order given.
+ * Remembers which region accepted each batch and when.
+ */
+export class AgentDriver {
+  readonly acks: Ack[] = [];
+  /** Event id to the acceptance that took it. */
+  readonly accepted = new Map<string, Ack>();
+  readonly agent: EdgeAgent;
+  readonly buffer: FixBuffer;
+  readonly regions;
+  private readonly uploader: Uploader;
+  private running = false;
+  private loops: Promise<void>[] = [];
+
+  constructor(
+    stack: RegionStack,
+    readonly device: DeviceFiles,
+    order: readonly Region[],
+    opts: { recordMs?: number; uploadMs?: number; onSwitch?: (msg: string) => void } = {},
+  ) {
+    this.recordMs = opts.recordMs ?? 200;
+    this.uploadMs = opts.uploadMs ?? 250;
+    const path = join(stack.workDir, `${device.deviceId}.sqlite`);
+    rmSync(path, { force: true });
+    this.buffer = new FixBuffer(path);
+    this.agent = new EdgeAgent({ deviceId: device.deviceId, source: device.source, externalId: device.deviceId, assetType: "vehicle" }, device.signingKey, this.buffer);
+    this.regions = gatewayPool({
+      urls: stack.gatewayUrls(order),
+      tls: device.tls,
+      intervalMs: 1000,
+      onSwitch: (e) => opts.onSwitch?.(`${device.deviceId}: ${e.reason} ${e.from?.name} -> ${e.to.name} (${e.detail})`),
+    });
+    const inner = failoverSender(this.regions, device.tls);
+    const send: SendBatch = async (events, key) => {
+      const r = await inner(events, key);
+      if (r.status >= 200 && r.status < 300) {
+        const ack = { region: r.region!, at: Date.now() };
+        this.acks.push(ack);
+        for (const e of events as { event_id: string }[]) this.accepted.set(e.event_id, ack);
+      }
+      return r;
+    };
+    this.uploader = new Uploader(this.buffer, send, device.deviceId, 200);
+  }
+
+  private readonly recordMs: number;
+  private readonly uploadMs: number;
+
+  start(): this {
+    this.running = true;
+    this.regions.start();
+    this.loops = [
+      (async () => {
+        while (this.running) {
+          await this.agent.record(Date.now());
+          await sleep(this.recordMs);
+        }
+      })(),
+      (async () => {
+        while (this.running) {
+          await this.uploader.flush().catch(() => false);
+          await sleep(this.uploadMs);
+        }
+      })(),
+    ];
+    return this;
+  }
+
+  /** The first acceptance after `since`, in a region other than `not` (or any region). */
+  firstAck(since: number, filter: (a: Ack) => boolean = () => true): Ack | undefined {
+    return this.acks.find((a) => a.at > since && filter(a));
+  }
+
+  /** Stops recording, uploads what is left (up to `drainMs`), then stops. */
+  async stop(drainMs = 60_000): Promise<void> {
+    this.running = false;
+    await this.loops[0];
+    const deadline = Date.now() + drainMs;
+    while (this.buffer.pending() > 0 && Date.now() < deadline) {
+      await this.uploader.flush().catch(() => false);
+      if (this.buffer.pending() > 0) await sleep(this.uploadMs);
+    }
+    await this.loops[1];
+    this.regions.stop();
+  }
+
+  close(): void {
+    this.buffer.close();
+  }
+}
+
+/** Waits until every region stores `expected` fixes of `source`; returns the counts and how long it took. */
+export async function converge(stack: RegionStack, source: string, expected: number, timeoutMs = 120_000): Promise<{ stored: Record<string, number>; ms: number; ok: boolean }> {
+  const t = Date.now();
+  const stored: Record<string, number> = {};
+  const ok = await waitFor(
+    `every region stores ${expected} fixes of ${source}`,
+    async () => {
+      for (const r of REGIONS) stored[r] = await stack.stored(r, source);
+      return REGIONS.every((r) => stored[r] === expected);
+    },
+    timeoutMs,
+    500,
+  ).then(
+    () => true,
+    () => false,
+  );
+  for (const r of REGIONS) stored[r] = await stack.stored(r, source);
+  return { stored, ms: Date.now() - t, ok };
 }

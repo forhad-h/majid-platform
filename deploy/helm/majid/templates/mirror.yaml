@@ -14,6 +14,8 @@ metadata:
 data:
   mm2.properties: |
     {{- .Values.region.mirror.properties | nindent 4 }}
+  mirror-live.sh: |
+    {{- .Files.Get "files/mirror-live.sh" | nindent 4 }}
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -47,6 +49,15 @@ spec:
             - name: KAFKA_HEAP_OPTS
               value: -Xms256m -Xmx768m
           resources: {{- toYaml .Values.region.mirror.resources | nindent 12 }}
+          # Restarted when no copy into this region has moved for about 30 s: a
+          # MirrorMaker 2 can get stuck after its own region's Kafka freezes (plan 17).
+          livenessProbe:
+            exec:
+              command: ["sh", "/etc/mm2/mirror-live.sh", {{ .Values.region.name | quote }}]
+            initialDelaySeconds: 90
+            periodSeconds: 15
+            timeoutSeconds: 30
+            failureThreshold: 2
           volumeMounts:
             - name: config
               mountPath: /etc/mm2

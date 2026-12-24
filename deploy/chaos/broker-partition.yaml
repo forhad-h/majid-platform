@@ -1,0 +1,25 @@
+# Plan 17: the gateway loses its Kafka for 30 s (both directions), the rest of the
+# region keeps running. Expect /readyz to answer 503 within a few seconds, publishes
+# to be refused at once with 503 (devices fail over), and full service within
+# seconds of the partition ending. scripts/chaos-kind.sh runs this on kind.
+apiVersion: chaos-mesh.org/v1alpha1
+kind: NetworkChaos
+metadata:
+  name: majid-broker-partition
+  labels:
+    app.kubernetes.io/part-of: majid
+spec:
+  action: partition
+  mode: all
+  selector:
+    labelSelectors:
+      app.kubernetes.io/instance: majid
+      app.kubernetes.io/name: ingest-gateway
+  direction: both
+  target:
+    mode: all
+    selector:
+      labelSelectors:
+        app.kubernetes.io/instance: majid
+        app.kubernetes.io/name: redpanda
+  duration: 30s

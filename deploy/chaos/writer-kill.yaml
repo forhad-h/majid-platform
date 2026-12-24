@@ -1,0 +1,18 @@
+# Plan 17: the telemetry writer is killed under load. Expect Kubernetes to start a
+# new one and every fix accepted meanwhile to be stored once (offsets are committed
+# only after rows are written, and telemetry is unique per asset and time).
+# scripts/chaos-kind.sh runs this on kind.
+apiVersion: chaos-mesh.org/v1alpha1
+kind: PodChaos
+metadata:
+  name: majid-writer-kill
+  labels:
+    app.kubernetes.io/part-of: majid
+spec:
+  action: pod-kill
+  mode: all
+  selector:
+    labelSelectors:
+      app.kubernetes.io/instance: majid
+      app.kubernetes.io/name: telemetry-writer
+  gracePeriod: 0

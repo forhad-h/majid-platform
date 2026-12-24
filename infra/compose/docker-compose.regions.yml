@@ -28,6 +28,7 @@ x-mirrormaker: &mirrormaker
     KAFKA_HEAP_OPTS: -Xms128m -Xmx384m
   volumes:
     - ./regions/mm2.properties:/etc/mm2/mm2.properties:ro
+    - ../../deploy/helm/majid/files/mirror-live.sh:/etc/mm2/mirror-live.sh:ro
   restart: unless-stopped
 
 services:
@@ -47,6 +48,7 @@ services:
       - redpanda.auto_create_topics_enabled=false
     ports: ["19192:19192", "18181:18181"]
     volumes: [region-a:/var/lib/redpanda/data]
+    networks: [region-a, wan]
 
   redpanda-b:
     <<: *redpanda
@@ -64,6 +66,7 @@ services:
       - redpanda.auto_create_topics_enabled=false
     ports: ["19292:19292", "18281:18281"]
     volumes: [region-b:/var/lib/redpanda/data]
+    networks: [region-b, wan]
 
   redpanda-c:
     <<: *redpanda
@@ -81,6 +84,7 @@ services:
       - redpanda.auto_create_topics_enabled=false
     ports: ["19392:19392", "18381:18381"]
     volumes: [region-c:/var/lib/redpanda/data]
+    networks: [region-c, wan]
 
   # Each MirrorMaker 2 drives only the copies into its own region (--clusters), so
   # losing a region stops the copies into it and nothing else.
@@ -88,14 +92,26 @@ services:
     <<: *mirrormaker
     command: ["--clusters", "a"]
     depends_on: { redpanda-a: { condition: service_healthy } }
+    # Unhealthy when no copy into the region has moved for about 30 s (a stuck
+    # MirrorMaker 2); the regions harness then restarts it, as Kubernetes would.
+    healthcheck: { test: ["CMD", "sh", "/etc/mm2/mirror-live.sh", "a"], interval: 15s, timeout: 30s, retries: 2, start_period: 60s }
+    networks: [region-a, wan]
   mm2-b:
     <<: *mirrormaker
     command: ["--clusters", "b"]
     depends_on: { redpanda-b: { condition: service_healthy } }
+    # Unhealthy when no copy into the region has moved for about 30 s (a stuck
+    # MirrorMaker 2); the regions harness then restarts it, as Kubernetes would.
+    healthcheck: { test: ["CMD", "sh", "/etc/mm2/mirror-live.sh", "b"], interval: 15s, timeout: 30s, retries: 2, start_period: 60s }
+    networks: [region-b, wan]
   mm2-c:
     <<: *mirrormaker
     command: ["--clusters", "c"]
     depends_on: { redpanda-c: { condition: service_healthy } }
+    # Unhealthy when no copy into the region has moved for about 30 s (a stuck
+    # MirrorMaker 2); the regions harness then restarts it, as Kubernetes would.
+    healthcheck: { test: ["CMD", "sh", "/etc/mm2/mirror-live.sh", "c"], interval: 15s, timeout: 30s, retries: 2, start_period: 60s }
+    networks: [region-c, wan]
 
   timescaledb:
     image: timescale/timescaledb-ha:pg16
@@ -119,6 +135,15 @@ services:
       interval: 3s
       timeout: 5s
       retries: 40
+
+# Each region's broker and MirrorMaker 2 sit on the region's own network and on
+# `wan`, the link between regions. The chaos suite (plan 17) cuts a region off by
+# taking its containers off `wan`; the host still reaches every broker.
+networks:
+  region-a:
+  region-b:
+  region-c:
+  wan:
 
 volumes:
   region-a:

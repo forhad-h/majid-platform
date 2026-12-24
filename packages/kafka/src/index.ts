@@ -17,10 +17,24 @@ export function createKafka(clientId: string, overrides: Partial<KafkaConfig> = 
     brokers: brokersFromEnv(),
     // KAFKA_SSL=true for brokers that only take TLS, such as MSK (deploy/terraform/aws).
     ...(process.env.KAFKA_SSL === "true" ? { ssl: true } : {}),
-    logLevel: logLevel.WARN,
+    // KAFKA_LOG_LEVEL=info or debug to see kafkajs's own account of reconnects and rebalances.
+    logLevel: kafkaLogLevel(process.env.KAFKA_LOG_LEVEL),
     retry: { initialRetryTime: 300, retries: 8 },
     ...overrides,
   });
+}
+
+function kafkaLogLevel(v: string | undefined): logLevel {
+  switch (v?.toLowerCase()) {
+    case "debug":
+      return logLevel.DEBUG;
+    case "info":
+      return logLevel.INFO;
+    case "error":
+      return logLevel.ERROR;
+    default:
+      return logLevel.WARN;
+  }
 }
 
 /**

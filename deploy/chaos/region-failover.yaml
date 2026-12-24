@@ -1,0 +1,19 @@
+# Plan 17, multi-region (plan 16): every Ibn Majid pod in one region's cluster fails
+# for 2 minutes. Apply it in that region's cluster; edge agents with
+# EDGE_GATEWAY_URLS move to the next region within seconds, and the region's
+# MirrorMaker 2 and writer catch up after. Not run in CI (one cluster there);
+# scripts/chaos/suite.ts runs the same fault on three local regions.
+apiVersion: chaos-mesh.org/v1alpha1
+kind: PodChaos
+metadata:
+  name: majid-region-failover
+  labels:
+    app.kubernetes.io/part-of: majid
+spec:
+  action: pod-failure
+  mode: all
+  selector:
+    namespaces: [majid]
+    labelSelectors:
+      app.kubernetes.io/part-of: majid
+  duration: 2m

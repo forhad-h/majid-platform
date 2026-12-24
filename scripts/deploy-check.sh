@@ -18,6 +18,9 @@ for overlay in dev prod; do
   kubectl kustomize --enable-helm deploy/kustomize/overlays/$overlay | conform -
 done
 conform deploy/argocd/*.yaml
+# Chaos Mesh has no published schemas: this only checks the files parse; CI applies
+# them with --dry-run=server once Chaos Mesh is installed (scripts/chaos-kind.sh).
+kubeconform -strict -summary -ignore-missing-schemas deploy/chaos/*.yaml
 
 if command -v terraform >/dev/null; then
   terraform -chdir=deploy/terraform/aws fmt -check -recursive
