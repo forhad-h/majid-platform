@@ -46,6 +46,10 @@ be a second stack for the same job.
   share one trace and chain parent to child, and that the row is stored.
   `npm run obs:smoke` (also a CI step) checks the same trace, both services'
   metrics and TimescaleDB's logs arrive in OpenObserve.
-- Not yet: saved OpenObserve dashboards and alerts (metrics and traces are
-  queryable in its UI), app logs (services still log to stdout with pino), and
+- Dashboards (added after plan 15): `infra/observability/dashboards/majid-overview.json`
+  follows al-Idrisi's overview (gateway requests and p95 from SERVER spans, fixes
+  stored, errors, database warnings and latest lines), imported and checked by
+  `make obs-dashboards` with the importer shared in bayt-al-hikma 0.12.0. CI runs it
+  after the smoke.
+- Not yet: OpenObserve alerts, app logs (services still log to stdout with pino), and
   spans in the alert engine, live gateway and MQTT bridge.
