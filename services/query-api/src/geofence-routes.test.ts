@@ -60,9 +60,16 @@ describe("geofence routes", () => {
     expect(created.headers.location).toBe(`/v1/geofences/${g.id}`);
 
     expect((await app.inject({ url: "/v1/geofences" })).json().geofences).toHaveLength(1);
-    const patched = await app.inject({ method: "PATCH", url: `/v1/geofences/${g.id}`, payload: { active: false } });
+    const patched = await app.inject({ method: "PATCH", url: `/v1/geofences/${g.id}`, payload: { active: false }, headers: { "x-majid-actor": "dispatcher.ana" } });
     expect(patched.json()).toMatchObject({ active: false });
-    expect(geofences.update).toHaveBeenCalledWith(g.id, { active: false, polygon: undefined });
+    expect(geofences.update).toHaveBeenCalledWith(
+      g.id,
+      { active: false, polygon: undefined },
+      { actor: "api:dispatcher.ana", details: { actor_verified: false, ip: "127.0.0.1" } },
+    );
+    // A missing or malformed name is recorded as anonymous.
+    await app.inject({ method: "PATCH", url: `/v1/geofences/${g.id}`, payload: { active: true }, headers: { "x-majid-actor": "bad name!" } });
+    expect(geofences.update).toHaveBeenLastCalledWith(g.id, { active: true, polygon: undefined }, expect.objectContaining({ actor: "api:anonymous" }));
 
     expect((await app.inject({ method: "DELETE", url: `/v1/geofences/${g.id}` })).statusCode).toBe(204);
     expect((await app.inject({ url: `/v1/geofences/${g.id}` })).statusCode).toBe(404);

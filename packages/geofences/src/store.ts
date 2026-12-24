@@ -2,7 +2,7 @@ import { cellToBigInt, type H3Cell } from "bayt-al-hikma/h3";
 import { coveringFor, type IndexedGeofence } from "bayt-al-hikma/geofence";
 import type { GeoJsonPolygon } from "bayt-al-hikma/geo";
 import { Topics } from "@majid/contracts";
-import { enqueueOutbox, stateChange, withTransaction, type Pool, type Queryable } from "@majid/db";
+import { appendAudit, enqueueOutbox, stateChange, withTransaction, type Pool, type Queryable } from "@majid/db";
 import { DEFAULT_RULES, type AlertEvent, type GeofenceRules } from "./alerts.ts";
 
 export interface Geofence {
@@ -43,14 +43,26 @@ export interface StoredAlert extends AlertEvent {
 }
 
 /** Geofences and alerts in Postgres. */
+/**
+ * Who made a change, for the audit log. The query API has no sign-in yet, so its
+ * actor is the name the caller gives (`x-majid-actor`), marked unverified, with the
+ * caller's address.
+ */
+export interface ChangeActor {
+  actor: string;
+  details?: Record<string, unknown>;
+}
+
+const SYSTEM: ChangeActor = { actor: "system" };
+
 export interface GeofenceStore {
   list(opts?: { activeOnly?: boolean }): Promise<Geofence[]>;
   get(id: string): Promise<Geofence | null>;
-  create(g: NewGeofence): Promise<Geofence>;
-  update(id: string, patch: GeofencePatch): Promise<Geofence | null>;
-  delete(id: string): Promise<boolean>;
+  create(g: NewGeofence, by?: ChangeActor): Promise<Geofence>;
+  update(id: string, patch: GeofencePatch, by?: ChangeActor): Promise<Geofence | null>;
+  delete(id: string, by?: ChangeActor): Promise<boolean>;
   recentAlerts(opts: { since?: Date; geofenceId?: string; limit: number }): Promise<StoredAlert[]>;
-  acknowledge(id: string): Promise<StoredAlert | null>;
+  acknowledge(id: string, by?: ChangeActor): Promise<StoredAlert | null>;
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -173,8 +185,11 @@ export class PgGeofenceStore implements GeofenceStore {
     return r.rows[0] ? toGeofence(r.rows[0]) : null;
   }
 
-  /** Each change also writes a `state.changes` event to the outbox, in the same transaction. */
-  async create(g: NewGeofence): Promise<Geofence> {
+  /**
+   * Each change also writes a `state.changes` event to the outbox and an entry to the
+   * tamper-evident audit log, in the same transaction.
+   */
+  async create(g: NewGeofence, by: ChangeActor = SYSTEM): Promise<Geofence> {
     const covering = coveringFor(g.polygon);
     return withTransaction(this.pool, async (client) => {
       const r = await client.query<Row>(
@@ -193,11 +208,18 @@ export class PgGeofenceStore implements GeofenceStore {
       );
       const created = toGeofence(r.rows[0]!);
       await enqueueOutbox(client, [geofenceChange("geofence.created", created)]);
+      await appendAudit(client, {
+        actor: by.actor,
+        action: "geofence.created",
+        resourceType: "geofence",
+        resourceId: created.id,
+        details: { ...by.details, name: created.name, active: created.active, rules: created.rules, cells: covering.cells.length },
+      });
       return created;
     });
   }
 
-  async update(id: string, patch: GeofencePatch): Promise<Geofence | null> {
+  async update(id: string, patch: GeofencePatch, by: ChangeActor = SYSTEM): Promise<Geofence | null> {
     if (!UUID.test(id)) return null;
     return withTransaction(this.pool, async (client) => {
       const current = await this.get(id, client, true);
@@ -226,17 +248,36 @@ export class PgGeofenceStore implements GeofenceStore {
       if (!r.rows[0]) return null;
       const updated = toGeofence(r.rows[0]);
       await enqueueOutbox(client, [geofenceChange("geofence.updated", updated)]);
+      // What changed, before and after; a new polygon is noted, not copied.
+      const changes: Record<string, { from: unknown; to: unknown }> = {};
+      for (const k of ["name", "description", "active"] as const)
+        if (patch[k] !== undefined && patch[k] !== current[k]) changes[k] = { from: current[k], to: updated[k] };
+      if (patch.rules && JSON.stringify(current.rules) !== JSON.stringify(updated.rules)) changes.rules = { from: current.rules, to: updated.rules };
+      await appendAudit(client, {
+        actor: by.actor,
+        action: "geofence.updated",
+        resourceType: "geofence",
+        resourceId: id,
+        details: { ...by.details, name: updated.name, changes, ...(patch.polygon ? { polygon_changed: true, cells: covering?.cells.length } : {}) },
+      });
       return updated;
     });
   }
 
-  async delete(id: string): Promise<boolean> {
+  async delete(id: string, by: ChangeActor = SYSTEM): Promise<boolean> {
     if (!UUID.test(id)) return false;
     return withTransaction(this.pool, async (client) => {
       // Alerts keep their history; the geofence link is cleared.
       await client.query("UPDATE alerts SET geofence_id = NULL WHERE geofence_id = $1", [id]);
-      const r = await client.query("DELETE FROM geofences WHERE id = $1", [id]);
+      const r = await client.query<{ name: string }>("DELETE FROM geofences WHERE id = $1 RETURNING name", [id]);
       if ((r.rowCount ?? 0) === 0) return false;
+      await appendAudit(client, {
+        actor: by.actor,
+        action: "geofence.deleted",
+        resourceType: "geofence",
+        resourceId: id,
+        details: { ...by.details, name: r.rows[0]!.name },
+      });
       await enqueueOutbox(client, [
         stateChange(Topics.StateChanges, "geofence.deleted", `geofence:${id}`, {
           id,
@@ -302,12 +343,27 @@ export class PgGeofenceStore implements GeofenceStore {
     return r.rows.map(toAlert);
   }
 
-  async acknowledge(id: string): Promise<StoredAlert | null> {
+  /** Acknowledges an alert; the first acknowledgement goes into the audit log. */
+  async acknowledge(id: string, by: ChangeActor = SYSTEM): Promise<StoredAlert | null> {
     if (!UUID.test(id)) return null;
-    const r = await this.pool.query<AlertRow>(
-      `UPDATE alerts SET acknowledged_at = COALESCE(acknowledged_at, NOW()) WHERE id = $1 RETURNING ${ALERT_COLUMNS}`,
-      [id],
-    );
-    return r.rows[0] ? toAlert(r.rows[0]) : null;
+    return withTransaction(this.pool, async (client) => {
+      const first = await client.query<AlertRow>(
+        `UPDATE alerts SET acknowledged_at = NOW() WHERE id = $1 AND acknowledged_at IS NULL RETURNING ${ALERT_COLUMNS}`,
+        [id],
+      );
+      if (first.rows[0]) {
+        const a = toAlert(first.rows[0]);
+        await appendAudit(client, {
+          actor: by.actor,
+          action: "alert.acknowledged",
+          resourceType: "alert",
+          resourceId: id,
+          details: { ...by.details, kind: a.kind, asset_key: a.asset_key, geofence_id: a.geofence_id },
+        });
+        return a;
+      }
+      const r = await client.query<AlertRow>(`SELECT ${ALERT_COLUMNS} FROM alerts WHERE id = $1`, [id]);
+      return r.rows[0] ? toAlert(r.rows[0]) : null;
+    });
   }
 }

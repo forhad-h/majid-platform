@@ -49,8 +49,8 @@ registry ([deployment guide](docs/deployment-guide.md)). Measured so far:
 - **Edge:** an agent that keeps recording offline and uploads its signed backlog
   in order, and asset state as Automerge documents that merge on reconnect.
 - **Operations:** OpenTelemetry traces, metrics and logs on a shared Collector and
-  OpenObserve with an overview dashboard; a tamper-evident audit log of device
-  changes; a Helm chart, Kustomize overlays, Terraform for AWS (validated, not
+  OpenObserve with an overview dashboard; a tamper-evident audit log of device,
+  geofence, alert and dispatcher changes; a Helm chart, Kustomize overlays, Terraform for AWS (validated, not
   applied) and Argo CD.
 - **Regions and chaos:** three regions, active-active, with MirrorMaker 2 copying
   telemetry between them; edge agents fail over in under a second when their
@@ -110,8 +110,9 @@ More to run (`make help` lists everything):
 | `make test test-integration` | unit and integration tests (integration needs `make up`) |
 | `make load-ingest`, `make bench-geo` | the load test and the query benchmark |
 
-Devices are managed with `npm run devices -- add|revoke|list|audit`; the DLQ with
-`npm run dlq -- list|replay`.
+Devices are managed with `npm run devices -- add|revoke|list`; `npm run audit`
+shows who changed devices, geofences, alerts and dispatcher state, and checks the
+tamper-evident chain. The DLQ is managed with `npm run dlq -- list|replay`.
 
 ## Layout
 

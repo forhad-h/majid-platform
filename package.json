@@ -18,6 +18,7 @@
     "test:integration": "vitest run --project integration",
     "test:e2e": "tsx tests/e2e/map-smoke.ts",
     "db:migrate": "tsx packages/db/src/cli/migrate.ts",
+    "audit": "tsx packages/db/src/cli/audit.ts",
     "kafka:topics": "tsx packages/kafka/src/cli/create-topics.ts",
     "schema:register": "tsx packages/kafka/src/cli/register-schemas.ts",
     "analytics:migrate": "tsx packages/analytics/src/cli/migrate.ts",
