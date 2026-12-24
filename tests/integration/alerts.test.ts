@@ -10,6 +10,7 @@ import { PgGeofenceStore, type AlertEvent } from "@majid/geofences";
 import { createIdempotentProducer, createKafka, ensureTopics, registerTelemetrySchema, schemaRegistryFromEnv, type Consumer, type Producer } from "@majid/kafka";
 import type { GeoJsonPolygon } from "bayt-al-hikma/geo";
 import { AlertEngine } from "../../services/alert-engine/src/engine.ts";
+import { PgAssetStateStore } from "../../services/alert-engine/src/state-store.ts";
 
 const run = `${Date.now().toString(36)}${Math.floor(Math.random() * 1e6).toString(36)}`;
 const SRC = `alert-it-${run}`;
@@ -24,6 +25,7 @@ let engine: AlertEngine;
 let producer: Producer;
 let consumer: Consumer;
 let encode: (e: TelemetryEvent) => Buffer;
+let kafka: ReturnType<typeof createKafka>;
 const onTopic: AlertEvent[] = [];
 const created: string[] = [];
 let t = Date.now() - 60_000;
@@ -58,11 +60,18 @@ const alertsFor = async (id: string) =>
     [`${SRC}:${id}`],
   )).rows;
 
+async function startEngine(): Promise<void> {
+  engine = new AlertEngine({ kafka, store, groupId: `it-alert-engine-${run}`, reloadMs: 300, stateStore: new PgAssetStateStore(pool) });
+  const joined = new Promise<void>((r) => engine.consumerForTests.on(engine.consumerForTests.events.GROUP_JOIN, () => r()));
+  await engine.start();
+  await joined;
+}
+
 beforeAll(async () => {
   pool = createPool();
   await migrate(pool);
   store = new PgGeofenceStore(pool);
-  const kafka = createKafka(`it-alerts-${run}`);
+  kafka = createKafka(`it-alerts-${run}`);
   await ensureTopics(kafka);
   producer = createIdempotentProducer(kafka);
   await producer.connect();
@@ -80,9 +89,7 @@ beforeAll(async () => {
       if (a.asset_key.startsWith(SRC)) onTopic.push(a);
     },
   });
-  engine = new AlertEngine({ kafka, store, groupId: `it-alert-engine-${run}`, reloadMs: 300 });
-  const engineJoined = new Promise<void>((r) => engine.consumerForTests.on(engine.consumerForTests.events.GROUP_JOIN, () => r()));
-  await engine.start();
+  const engineJoined = startEngine();
   await Promise.all([topicJoined, engineJoined]);
 });
 
@@ -92,6 +99,7 @@ afterAll(async () => {
   await producer?.disconnect();
   for (const id of created) await store.delete(id);
   await pool.query("DELETE FROM alerts WHERE asset_key LIKE $1", [`${SRC}:%`]);
+  await pool.query("DELETE FROM alert_engine_state WHERE asset_key LIKE $1", [`${SRC}:%`]);
   await pool?.end();
 });
 
@@ -128,6 +136,26 @@ describe("alert engine", () => {
     await send(fix("van1", 40, 5, 15), fix("van1", 40.0001, 5, 0));
     const rows = await until(() => alertsFor("van1"), (r) => r.length >= 1);
     expect(rows.map((r) => [r.kind, r.geofence_id])).toEqual([["sudden_stop", null]]);
+  });
+
+  it("keeps asset state across a restart: leaving the geofence after it still alerts", async () => {
+    await send(fix("swr3", 47.3, 8.55), fix("swr3", 47.45, 8.55));
+    await until(() => alertsFor("swr3"), (r) => r.length >= 1);
+    const saved = await until(
+      async () => (await pool.query<{ inside: string[] }>("SELECT inside FROM alert_engine_state WHERE asset_key = $1", [`${SRC}:swr3`])).rows,
+      (r) => r.length === 1 && r[0]!.inside.includes(created[0]!),
+    );
+    expect(saved[0]!.inside).toContain(created[0]);
+
+    await engine.stop();
+    await startEngine();
+    await send(fix("swr3", 47.6, 8.55));
+    const rows = await until(() => alertsFor("swr3"), (r) => r.length >= 2);
+    expect(rows.map((r) => [r.kind, r.geofence_id])).toEqual([
+      ["geofence_enter", created[0]],
+      ["geofence_exit", created[0]],
+    ]);
+    expect(engine.stats.restored).toBeGreaterThan(0);
   });
 
   it("lists recent alerts and acknowledges one", async () => {

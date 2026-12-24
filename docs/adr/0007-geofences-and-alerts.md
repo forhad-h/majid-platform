@@ -54,7 +54,20 @@ and the alerts panel showed them.
 
 ## Consequences
 
-- Alert state is lost on restart (by design, see 3); dwell-time rules ("inside for
-  more than 10 minutes") would need state that survives, for example in Redis.
+- Alert state was lost on restart (see 3); since the update below it survives.
+  Dwell-time rules ("inside for more than 10 minutes") can now build on it.
+
+## Update, 2026-12-24: state survives restarts
+
+The alert engine saves each asset's state (geofences inside, recent speeds, whether
+it has stopped) to `alert_engine_state` (migration 0009) after a batch's alerts are
+stored and published, and before its offset is committed. On start and after every
+rebalance it loads the saved state, keeping any newer state it already holds and
+dropping geofences no longer active. A crash before the save re-evaluates the batch
+(the same alert ids, stored once); after it, the fixes are older than the saved
+state and change nothing. An asset that left a geofence while the engine was down
+now raises its exit alert on its first fix after the restart, and a sudden stop
+across a restart is caught. Assets not seen for 7 days are forgotten at start.
+`ALERT_KEEP_STATE=false` goes back to memory only.
 - Large polygons coarsen their covering (up to 10,000 cells), which keeps the index
   small; the exact test keeps results right.

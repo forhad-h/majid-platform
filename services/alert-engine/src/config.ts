@@ -4,6 +4,8 @@ export interface AlertEngineConfig {
   groupId: string;
   reloadMs: number;
   suddenStop: SuddenStopRule | null;
+  /** Keep per-asset state in Postgres across restarts (ALERT_KEEP_STATE, default true). */
+  keepState: boolean;
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): AlertEngineConfig {
@@ -15,6 +17,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AlertEngineCon
   const enabled = (env.ALERT_SUDDEN_STOP ?? "true") !== "false";
   return {
     groupId: env.ALERT_ENGINE_GROUP_ID ?? "alert-engine",
+    keepState: (env.ALERT_KEEP_STATE ?? "true") !== "false",
     reloadMs: num("ALERT_GEOFENCE_RELOAD_MS", 2000),
     suddenStop: enabled
       ? {

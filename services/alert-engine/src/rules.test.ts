@@ -103,3 +103,34 @@ describe("RuleEngine", () => {
     expect(() => loadConfig({ ALERT_GEOFENCE_RELOAD_MS: "-1" })).toThrow();
   });
 });
+
+describe("RuleEngine state across a restart", () => {
+  it("carries on from saved state: an exit after the restart still alerts, and a stop after speed", () => {
+    const before = new RuleEngine(set(), { fromMps: 10, toMps: 1, withinS: 30 });
+    before.evaluate(fix(47.3, 8.55, { speed_mps: 50 }));
+    before.evaluate(fix(47.46, 8.55, { speed_mps: 40 })); // inside both
+    const saved = before.snapshot(["opensky:4b1815", "nobody:x"]);
+    expect(saved).toHaveLength(1);
+    expect(saved[0]!.inside.sort()).toEqual(["airport", "apron"]);
+
+    const fresh = new RuleEngine(set(), { fromMps: 10, toMps: 1, withinS: 30 });
+    fresh.restore(JSON.parse(JSON.stringify(saved)));
+    const out = fresh.evaluate(fix(47.6, 8.55, { speed_mps: 0 }));
+    expect(out.map((a) => a.kind).sort()).toEqual(["geofence_exit", "geofence_exit", "sudden_stop"]);
+
+    // Without the saved state the same fix only sets state.
+    expect(new RuleEngine(set(), { fromMps: 10, toMps: 1, withinS: 30 }).evaluate(fix(47.6, 8.55, { speed_mps: 0 }))).toEqual([]);
+  });
+
+  it("keeps newer state it already holds and drops geofences that are gone", () => {
+    const engine = new RuleEngine(set(), null);
+    engine.evaluate(fix(47.3, 8.55));
+    const held = engine.snapshot(["opensky:4b1815"])[0]!;
+    engine.restore([{ ...held, ts_ms: held.ts_ms - 60_000, inside: ["airport"] }]);
+    expect(engine.snapshot(["opensky:4b1815"])[0]!.inside).toEqual([]);
+
+    const other = new RuleEngine({ ...set(), geofences: set().geofences.filter((g) => g.id === "airport") }, null);
+    other.restore([{ ...held, inside: ["airport", "apron"] }]);
+    expect(other.snapshot(["opensky:4b1815"])[0]!.inside).toEqual(["airport"]);
+  });
+});
