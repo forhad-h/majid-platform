@@ -51,7 +51,7 @@ registry ([deployment guide](docs/deployment-guide.md)). Measured so far:
   in order, and asset state as Automerge documents that merge on reconnect.
 - **Operations:** OpenTelemetry traces, metrics and logs on a shared Collector and
   OpenObserve with an overview dashboard and five alert rules; a tamper-evident audit log of device,
-  geofence, alert and dispatcher changes; a Helm chart with network policies,
+  geofence, alert and dispatcher changes, with signed-in names (OIDC tokens on the query API); a Helm chart with network policies,
   Kustomize overlays, Terraform for AWS (validated, not applied) and Argo CD.
 - **Regions and chaos:** three regions, active-active, with MirrorMaker 2 copying
   telemetry between them; edge agents fail over in under a second when their

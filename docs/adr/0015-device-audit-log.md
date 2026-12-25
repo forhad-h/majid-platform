@@ -49,3 +49,27 @@ actor is the name the caller sends in `x-majid-actor` (`api:<name>`, or
 `api:anonymous`), recorded with `actor_verified: false` and the caller's address;
 the map does not send a name yet. `npm run audit -- [type] [id]` lists any kind and
 checks the chain.
+
+## Update, 2026-12-25: signed-in callers
+
+The query API now checks OIDC access tokens (Keycloak, Auth0, Entra ID, Cognito)
+with the verifier shared in bayt-al-hikma 0.15.0 (`/auth`, moved there from
+Nizam al-Mulk's operator sign-in). A change from a signed-in caller is recorded as
+`user:<username>` with `actor_verified: true`, their subject (`sub`), display name
+(`actor_name`) and address. `QUERY_API_AUTH` sets how strict it is:
+
+- `off` (the default without `OIDC_ISSUER`): as before, `x-majid-actor`, unverified.
+- `optional` (the default with `OIDC_ISSUER`): a token, when sent, must be valid;
+  without one, as `off`.
+- `writes` (production): every change (geofences, alert acknowledgements, console
+  edits) needs a valid token with a write role (`QUERY_API_WRITE_ROLES`, default
+  `dispatcher,admin`; Keycloak realm or client roles, or a `roles`/`groups` claim);
+  reads stay open. 401 without a valid token, 403 without the role.
+- `all`: reads need a token too.
+
+Gaps: the map has no sign-in screen yet, so with `writes` its geofence drawing is
+refused (Nizam's browser sign-in is the pattern to reuse next); the dev stack has
+no OIDC provider of its own (tests sign tokens with `bayt-al-hikma/auth/testing`);
+cross-origin browsers can't send the token (no CORS preflight; the map goes through
+its own proxy); devices and the edge sync still identify themselves by
+certificate, not by a person.

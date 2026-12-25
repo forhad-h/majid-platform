@@ -6,6 +6,7 @@ import { createRedis, PositionCache } from "@majid/positions";
 import { PgGeofenceStore } from "@majid/geofences";
 import { clickHouseFromEnv, dailySummary, hourlyActivity } from "@majid/analytics";
 import { buildQueryApi } from "./app.ts";
+import { apiAuthFromEnv } from "./auth.ts";
 import { PgHistoryStore } from "./history.ts";
 import { PgLatestPositionStore, RedisLatestPositionStore, type LatestPositionStore } from "./store.ts";
 
@@ -43,6 +44,8 @@ const app = buildQueryApi({
   })(),
   storedH3Resolution,
   corsOrigins,
+  // Sign-in: QUERY_API_AUTH and OIDC_ISSUER (see auth.ts); off without a provider.
+  auth: apiAuthFromEnv(),
   logger: { level: process.env.LOG_LEVEL ?? "info" },
 });
 await app.listen({ host: "0.0.0.0", port });
