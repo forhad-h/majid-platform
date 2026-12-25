@@ -116,6 +116,14 @@ obs-down: ## Stop the telemetry stack (the dev stack keeps running, logging as b
 obs-dashboards: ## Import the OpenObserve dashboards in infra/observability/dashboards (and check every panel's query)
 	OPENOBSERVE_USER=admin@majid.local OPENOBSERVE_PASSWORD='Majid-dev-2026!' node node_modules/bayt-al-hikma/infra/observability/dashboards.mjs infra/observability/dashboards --verify
 
+.PHONY: obs-alerts
+obs-alerts: ## Import the OpenObserve alerts in infra/observability/alerts, check their queries and that each one reaches its webhook
+	OPENOBSERVE_USER=admin@majid.local OPENOBSERVE_PASSWORD='Majid-dev-2026!' OBS_ALERT_DESTINATION=majid-alerts node node_modules/bayt-al-hikma/infra/observability/alerts.mjs infra/observability/alerts --fire
+
+.PHONY: obs-alerts-listen
+obs-alerts-listen: ## Print OpenObserve alert notifications as they arrive (the alerts' development webhook, :9099)
+	node node_modules/bayt-al-hikma/infra/observability/alerts.mjs listen
+
 .PHONY: obs-smoke
 obs-smoke: ## Send a traced fix through the gateway and writer and check the trace, metrics and database logs reach OpenObserve
 	npm run obs:smoke

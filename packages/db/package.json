@@ -7,7 +7,7 @@
     ".": "./src/index.ts"
   },
   "dependencies": {
-    "bayt-al-hikma": "https://github.com/forhad-h/bayt-al-hikma/releases/download/v0.13.0/bayt-al-hikma-0.13.0.tgz",
+    "bayt-al-hikma": "https://github.com/forhad-h/bayt-al-hikma/releases/download/v0.14.0/bayt-al-hikma-0.14.0.tgz",
     "pg": "^8.13.1"
   }
 }

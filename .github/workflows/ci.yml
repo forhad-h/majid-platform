@@ -61,6 +61,10 @@ jobs:
           make obs-up
           npm run obs:smoke
           make obs-dashboards
+          # Alerts: every rule's query runs and reaches its webhook, and a real
+          # database error fires "majid-database-errors".
+          make obs-alerts
+          npm run obs:alert-check
       - name: Install Chromium for the map smoke test
         run: npx playwright install --with-deps chromium
       - name: Start the slice, position cache, APIs and map

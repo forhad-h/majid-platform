@@ -51,5 +51,17 @@ be a second stack for the same job.
   stored, errors, database warnings and latest lines), imported and checked by
   `make obs-dashboards` with the importer shared in bayt-al-hikma 0.12.0. CI runs it
   after the smoke.
-- Not yet: OpenObserve alerts, app logs (services still log to stdout with pino), and
-  spans in the alert engine, live gateway and MQTT bridge.
+- Alerts (December 2026): five rules in `infra/observability/alerts/`, imported
+  with the importer shared in bayt-al-hikma 0.14.0 (`make obs-alerts`):
+  service errors (10 failed spans in 5 minutes), a slow gateway (p95 over 500 ms
+  across at least 20 requests), writer lag (a batch over 50,000 messages behind),
+  dead letters (10 in 15 minutes) and database errors (an ERROR, FATAL or PANIC
+  line from TimescaleDB, Redis or Redpanda). OpenObserve counts the rows a SQL
+  alert returns, so each condition is in its query. They notify one webhook
+  (`majid-alerts`, `OBS_ALERT_WEBHOOK_URL`); in development that is
+  `make obs-alerts-listen` on the host. CI imports them, sends each one to the
+  receiver, and makes TimescaleDB log an error to see "majid-database-errors"
+  fire on its own schedule (`npm run obs:alert-check`).
+- Not yet: app logs (services still log to stdout with pino), so no alert on
+  them; spans in the alert engine, live gateway and MQTT bridge; and a production
+  webhook (a paging or chat URL is the team's choice).

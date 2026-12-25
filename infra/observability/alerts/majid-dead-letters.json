@@ -1,0 +1,20 @@
+{
+  "name": "majid-dead-letters",
+  "description": "The telemetry writer dead-lettered 10 or more fixes in 15 minutes. Inspect telemetry.dlq (npm run dlq) and replay once fixed.",
+  "stream_type": "metrics",
+  "stream_name": "majid_writer_events",
+  "is_real_time": false,
+  "query_condition": {
+    "type": "sql",
+    "sql": "SELECT service_name, max(value) - min(value) AS dead_lettered FROM \"majid_writer_events\" WHERE result = 'dead_lettered' GROUP BY service_name HAVING max(value) - min(value) >= 10"
+  },
+  "trigger_condition": {
+    "period": 15,
+    "operator": ">=",
+    "threshold": 1,
+    "frequency": 5,
+    "frequency_type": "minutes",
+    "silence": 60
+  },
+  "enabled": true
+}

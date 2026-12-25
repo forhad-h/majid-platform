@@ -1,0 +1,20 @@
+{
+  "name": "majid-service-errors",
+  "description": "Ibn Majid services recorded 10 or more failed spans in 5 minutes (gateway rejections, store failures, Kafka errors). Open the overview dashboard's Errors panel and the traces with span_status = ERROR.",
+  "stream_type": "traces",
+  "stream_name": "default",
+  "is_real_time": false,
+  "query_condition": {
+    "type": "sql",
+    "sql": "SELECT count(*) AS errors FROM \"default\" WHERE service_name LIKE 'majid-%' AND span_status = 'ERROR' HAVING count(*) >= 10"
+  },
+  "trigger_condition": {
+    "period": 5,
+    "operator": ">=",
+    "threshold": 1,
+    "frequency": 1,
+    "frequency_type": "minutes",
+    "silence": 15
+  },
+  "enabled": true
+}

@@ -20,7 +20,7 @@ the test of this guide.
 | An MQTT broker (EMQX) if vehicles use MQTT | the fleet bridge | `MQTT_URL` |
 | HashiCorp Vault with the Kubernetes auth method | `DATABASE_URL` and `CLICKHOUSE_PASSWORD` | the chart's `secrets.vault` |
 | Argo CD | GitOps sync of the overlays | `deploy/argocd` |
-| An OpenTelemetry Collector and OpenObserve (or any OTLP backend) | traces, metrics, logs | `otel.endpoint` |
+| An OpenTelemetry Collector and OpenObserve (or any OTLP backend) | traces, metrics, logs; the alert rules in `infra/observability/alerts` notify `OBS_ALERT_WEBHOOK_URL` (your paging or chat webhook) once imported with `alerts.mjs` | `otel.endpoint` |
 | A device CA you control | mTLS device identity | the gateway's `GATEWAY_TLS_*` |
 
 TimescaleDB, ClickHouse, the schema registry, EMQX and Vault are not in the

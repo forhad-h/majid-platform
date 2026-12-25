@@ -38,6 +38,7 @@
     "dlq": "tsx services/telemetry-writer/src/cli/dlq.ts",
     "edge-replay": "tsx packages/edge-sync/src/cli/replay.ts",
     "obs:smoke": "tsx scripts/obs-smoke.ts",
+    "obs:alert-check": "tsx scripts/obs-alert-check.ts",
     "regions:demo": "tsx scripts/regions/demo.ts",
     "chaos": "tsx scripts/chaos/suite.ts",
     "fleet:check": "tsx tests/e2e/fleet-check.ts",
@@ -57,7 +58,7 @@
     "vitest": "^5.1.2"
   },
   "dependencies": {
-    "bayt-al-hikma": "https://github.com/forhad-h/bayt-al-hikma/releases/download/v0.13.0/bayt-al-hikma-0.13.0.tgz",
+    "bayt-al-hikma": "https://github.com/forhad-h/bayt-al-hikma/releases/download/v0.14.0/bayt-al-hikma-0.14.0.tgz",
     "tsx": "^4.23.0"
   }
 }
