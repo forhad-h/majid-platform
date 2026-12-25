@@ -13,8 +13,8 @@ map next to the aircraft.
 
 1. **EMQX 5.8 as the broker.** It runs as one container in dev, supports MQTT 5
    shared subscriptions and persistent sessions, and scales to the millions of
-   connections the README targets. Anonymous access in dev; device identity comes
-   with plan 10 (mTLS).
+   connections the README targets. Anonymous access at first; device sign-in came
+   later (see the update below).
 2. **One topic per vehicle, id from the topic.** Vehicles publish to
    `fleet/<vehicle-id>/telemetry`, and the bridge sets `external_id` from the topic
    and `source` itself (`fleet-mqtt`); a payload that names another vehicle or a
@@ -50,6 +50,37 @@ second, 46,000 messages bridged and stored with none lost or dead-lettered, and 
 ## Consequences
 
 - `make up` starts EMQX too; its dashboard is on :18083 (admin / majid-dev).
-- Real devices need authentication and topic ACLs before this is exposed (plan 10).
+- Real devices sign in with a device certificate (update below).
 - Plan 07 can drive load through MQTT with the simulator as well as through the
   gateway.
+
+## Update (December 2026): device sign-in over MQTT
+
+The broker no longer takes anonymous clients.
+
+- **Vehicles** connect to EMQX's mTLS listener (8883) with a certificate from the
+  device CA (the same CA and `scripts/dev-pki.sh` as the HTTP gateway's mTLS). The
+  certificate's name becomes the MQTT username (`peer_cert_as_username = cn`).
+- **Services** (the bridge, the simulator) log in on the internal listener (1883)
+  with a password from `MQTT_SERVICE_USERS` (`name:password:role`, roles
+  `superuser` and `publisher`). The production image refuses to start without
+  `MQTT_SERVICE_USERS` and `MQTT_PASSWORD`, because the dev logins are in this
+  repository.
+- **EMQX asks the bridge.** Its HTTP authentication and authorization backends post
+  to the bridge's sign-in server (`MQTT_AUTH_PORT`, 8096: `/mqtt/authn`,
+  `/mqtt/authz`), which reads the same device registry as the gateway
+  (`@majid/devices`, moved out of the gateway for this). A device may connect only
+  while it is registered and active, and may publish only to
+  `fleet/<its external id>/telemetry`; nothing else matches, and EMQX denies what
+  doesn't match (`no_match = deny`). Anything the server can't parse is a deny.
+- Serving sign-in from the bridge keeps the registry in one process family and
+  needs no second service; the broker's decisions cache for 10 s.
+
+Gaps: a revoked device keeps an open connection until it reconnects (its
+publishes stop within the 10 s cache, since each topic check reads the registry
+again); the certificate's fingerprint isn't compared with the registry's pin over
+MQTT (the HTTP gateway does that); fixes over MQTT aren't checked against the
+device's signing key; the Helm chart's in-cluster EMQX has the sign-in calls but
+no mTLS listener (production brings its own EMQX: point it at
+`http://<release>-mqtt-bridge:8096/mqtt/authn` and `/authz`). At start the bridge
+retries its own login for up to 60 s while EMQX reconnects to the sign-in server.

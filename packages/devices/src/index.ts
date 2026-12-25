@@ -1,3 +1,8 @@
+/**
+ * The device registry (plan 10): which devices may send telemetry, their
+ * certificate pin, rate limit and signing key. Shared by the HTTP gateway and the
+ * MQTT bridge's broker sign-in. Every change goes into the outbox and the audit log.
+ */
 import { Topics } from "@majid/contracts";
 import { createHash } from "node:crypto";
 import { appendAudit, enqueueOutbox, stateChange, withTransaction, type Pool } from "@majid/db";

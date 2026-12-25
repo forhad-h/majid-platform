@@ -11,7 +11,7 @@ import { Topics } from "@majid/contracts";
 import { createPool, enqueueOutbox, migrate, withTransaction, type Pool } from "@majid/db";
 import { createKafka, ensureTopics, type Consumer } from "@majid/kafka";
 import { PgGeofenceStore } from "@majid/geofences";
-import { PgDeviceRegistry } from "../../services/ingest-gateway/src/devices.ts";
+import { PgDeviceRegistry } from "@majid/devices";
 
 const run = `${Date.now().toString(36)}${Math.floor(Math.random() * 1e6).toString(36)}`;
 const ROOT = fileURLToPath(new URL("../..", import.meta.url));

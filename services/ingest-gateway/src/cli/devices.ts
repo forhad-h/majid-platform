@@ -12,7 +12,7 @@
 import { userInfo } from "node:os";
 import { parseArgs } from "node:util";
 import { createPool, listAudit, verifyAuditLog } from "@majid/db";
-import { PgDeviceRegistry } from "../devices.ts";
+import { PgDeviceRegistry } from "@majid/devices";
 
 const { positionals, values } = parseArgs({
   allowPositionals: true,

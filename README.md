@@ -34,7 +34,8 @@ CI, with the gaps the roadmap notes. It has not run in a cloud yet: that needs a
 registry ([deployment guide](docs/deployment-guide.md)). Measured so far:
 
 - **Ingestion:** an mTLS gateway for registered devices (signed fixes, idempotency
-  keys, 50 requests/s per device), an MQTT bridge for a 1,000-van simulated fleet,
+  keys, 50 requests/s per device), an MQTT bridge for a 1,000-van simulated fleet
+  (vehicles sign in to EMQX with device certificates, each only on its own topic),
   and an OpenSky adapter, all into Redpanda as Protobuf on a schema registry.
   About 60,000 events/s stored on one 4-CPU machine, short of the 100,000 target
   ([load test](docs/load-tests/2026-12-23-baseline.md)).
@@ -100,7 +101,7 @@ More to run (`make help` lists everything):
 
 | Command | What it shows |
 | --- | --- |
-| `make dev-mqtt-bridge dev-fleet-sim` | 1,000 simulated vans over MQTT on the map |
+| `make dev-mqtt-bridge dev-fleet-sim` | 1,000 simulated vans over MQTT on the map (start the bridge first: EMQX asks it who may connect) |
 | `make dev-alert-engine` | geofence and sudden-stop alerts |
 | `make pki`, then `make dev-edge-agent` | a signed edge agent through the mTLS gateway (register the device first) |
 | `make obs-up obs-dashboards` | traces, metrics and logs in OpenObserve on :5080 |
@@ -118,7 +119,7 @@ tamper-evident chain. The DLQ is managed with `npm run dlq -- list|replay`.
 
 ```
 services/ingest-gateway    HTTP and mTLS -> telemetry.raw (devices, idempotency, rate limits)
-services/mqtt-bridge       MQTT fleet/+/telemetry -> telemetry.raw
+services/mqtt-bridge       MQTT fleet/+/telemetry -> telemetry.raw; answers EMQX's device sign-in
 services/opensky-adapter   OpenSky -> telemetry.raw
 services/telemetry-writer  telemetry.raw (and other regions' copies) -> TimescaleDB, DLQ
 services/position-cache    telemetry -> Redis GEO cache, publishes each change
@@ -129,7 +130,7 @@ services/analytics-sink    telemetry -> ClickHouse
 services/outbox-relay      outbox rows -> state.changes, exactly once
 services/edge-agent        store-and-forward agent, signed fixes, regional failover
 services/fleet-sim         simulated vans over MQTT
-packages/                  contracts, kafka, db, positions, geofences, analytics, edge-sync, telemetry
+packages/                  contracts, kafka, db, positions, geofences, analytics, edge-sync, telemetry, devices
 web/                       live map: React, MapLibre GL, deck.gl
 db/                        TimescaleDB and ClickHouse migrations
 infra/compose              dev stack, shared telemetry stack, three regions

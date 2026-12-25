@@ -40,6 +40,10 @@ networkPolicy:
   #   - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: ingress-nginx } }
   #   - ipBlock: { cidr: 10.0.0.0/16 }
   publicFrom: []
+  # Who besides this release's pods may call the MQTT bridge's sign-in port: an
+  # EMQX outside the release (external.mqttUrl), for example
+  #   - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: data } }
+  mqttAuthFrom: []
 
 # Multi-region, active-active (plan 16). Leave `name` empty for one region. With
 # a name, this release is one region: its writer, position cache and analytics sink
@@ -69,14 +73,17 @@ external:
   clickhouseUrl: ""
   mqttUrl: ""
 
-# Secrets: DATABASE_URL and CLICKHOUSE_PASSWORD.
+# Secrets: DATABASE_URL and CLICKHOUSE_PASSWORD, and with the MQTT bridge
+# MQTT_SERVICE_USERS (name:password:role,...) and MQTT_BRIDGE_PASSWORD.
 secrets:
-  # An existing Secret with keys DATABASE_URL and CLICKHOUSE_PASSWORD. Empty: the
+  # An existing Secret with those keys. Empty: the
   # chart makes one from `dev` (in-cluster stores only).
   existingSecret: ""
   dev:
     databaseUrl: postgres://majid:majid@majid-timescaledb:5432/majid
     clickhousePassword: majid
+    mqttServiceUsers: majid-bridge:majid-bridge-dev:superuser
+    mqttBridgePassword: majid-bridge-dev
   # Vault Agent injection instead of a Secret: the agent writes the same two values
   # as `export` lines to /vault/secrets/env, which every container sources at start.
   vault:
@@ -136,11 +143,20 @@ services:
     main: services/outbox-relay/src/main.ts
     env: {}
   mqtt-bridge:
-    # Needs MQTT (infra.emqx or external.mqttUrl).
+    # Needs MQTT (infra.emqx or external.mqttUrl). It also answers the broker's
+    # sign-in calls on `port` (EMQX HTTP authentication and authorization): point
+    # the broker at http://<release>-mqtt-bridge:8096/mqtt/authn and /mqtt/authz.
     enabled: false
     replicas: 1
     main: services/mqtt-bridge/src/main.ts
+    port: 8096
+    health: /healthz
+    # Only the broker calls it: release pods and networkPolicy.mqttAuthFrom.
+    internal: true
     env: {}
+    secretEnv:
+      MQTT_SERVICE_USERS: MQTT_SERVICE_USERS
+      MQTT_PASSWORD: MQTT_BRIDGE_PASSWORD
   opensky-adapter:
     # Live OpenSky needs internet access; OPENSKY_FIXTURE replays a recorded sample.
     enabled: false

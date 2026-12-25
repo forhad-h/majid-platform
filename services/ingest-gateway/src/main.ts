@@ -7,7 +7,7 @@ import { createIdempotentProducer, createKafka, regionFromEnv, telemetryEncoderF
 import { createRedis } from "@majid/positions";
 import { buildGateway } from "./app.ts";
 import { loadConfig } from "./config.ts";
-import { PgDeviceRegistry } from "./devices.ts";
+import { PgDeviceRegistry } from "@majid/devices";
 import { MemoryIdempotencyStore, RedisIdempotencyStore, type IdempotencyStore } from "./idempotency.ts";
 import { RedisRateLimiter } from "./rate-limit.ts";
 

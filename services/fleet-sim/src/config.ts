@@ -1,5 +1,8 @@
 export interface SimConfig {
   mqttUrl: string;
+  /** The simulator's service login (a publisher for every vehicle's topic). */
+  username: string;
+  password: string;
   size: number;
   center: { lat: number; lon: number };
   blocks: number;
@@ -26,6 +29,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): SimConfig {
   const qos = num("FLEET_QOS", 1, (n) => n === 0 || n === 1) as 0 | 1;
   return {
     mqttUrl: env.MQTT_URL ?? "mqtt://localhost:1883",
+    username: env.MQTT_USERNAME ?? "majid-fleet-sim",
+    password: env.MQTT_PASSWORD ?? "majid-sim-dev",
     size: num("FLEET_SIZE", 1000, (n) => Number.isInteger(n) && n >= 1 && n <= 100_000),
     center: { lat: lat!, lon: lon! },
     blocks: num("FLEET_BLOCKS", 40, (n) => Number.isInteger(n) && n >= 1),

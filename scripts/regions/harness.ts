@@ -14,7 +14,7 @@ import { createPool, migrate, type Pool } from "@majid/db";
 import { createKafka, ensureTopics, registerTelemetrySchema, schemaRegistryFromEnv, telemetryTopics, topicLayout, type Consumer } from "@majid/kafka";
 import { importSigningKey } from "bayt-al-hikma/signing";
 import { sourceRegionOf } from "bayt-al-hikma/failover";
-import { PgDeviceRegistry } from "../../services/ingest-gateway/src/devices.ts";
+import { PgDeviceRegistry } from "@majid/devices";
 import { EdgeAgent } from "../../services/edge-agent/src/agent.ts";
 import { FixBuffer } from "../../services/edge-agent/src/buffer.ts";
 import { failoverSender, gatewayPool } from "../../services/edge-agent/src/transport.ts";
