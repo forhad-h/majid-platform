@@ -11,6 +11,7 @@ import type { LatestPositionStore } from "./store.ts";
 import type { GeofenceStore } from "@majid/geofences";
 import { changeActor, registerGeofenceRoutes } from "./geofence-routes.ts";
 import { registerAnalyticsRoutes, type AnalyticsStore } from "./analytics-routes.ts";
+import { registerAuth, type ApiAuth } from "./auth.ts";
 
 export interface QueryApiOptions {
   store: LatestPositionStore;
@@ -29,6 +30,8 @@ export interface QueryApiOptions {
   logger?: FastifyServerOptions["logger"];
   /** Origins allowed to call the API from a browser. The dev map uses Vite's proxy instead. */
   corsOrigins?: string[];
+  /** Sign-in (auth.ts); default off. */
+  auth?: ApiAuth;
   now?: () => Date;
 }
 
@@ -178,6 +181,8 @@ export function buildQueryApi(opts: QueryApiOptions): FastifyInstance {
       }
     });
   }
+
+  registerAuth(app, opts.auth ?? { mode: "off" });
 
   app.get("/healthz", async () => ({ status: "ok" }));
   app.get("/readyz", async (_req, reply) => {

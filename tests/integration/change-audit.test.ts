@@ -1,12 +1,14 @@
 /**
  * Geofence changes and alert acknowledgements through the query API land in the
  * tamper-evident audit log, in the same transaction as the change, with the
- * caller's (unverified) name and address; the chain still verifies.
+ * caller's name and address: verified for a signed-in caller (an OIDC access
+ * token), unverified otherwise; the chain still verifies.
  */
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { FastifyInstance } from "fastify";
 import { createPool, listAudit, migrate, verifyAuditLog, type Pool } from "@majid/db";
 import { PgGeofenceStore } from "@majid/geofences";
+import { createTestIssuer } from "bayt-al-hikma/auth/testing";
 import { buildQueryApi } from "../../services/query-api/src/app.ts";
 import { PgLatestPositionStore } from "../../services/query-api/src/store.ts";
 
@@ -76,6 +78,36 @@ describe("audit of geofence and alert changes", () => {
     const rows = await listAudit(pool, { resourceType: "alert", resourceId: alert.id });
     expect(rows.map((r) => [r.action, r.actor])).toEqual([["alert.acknowledged", "api:ops.lee"]]);
     expect(rows[0]!.details).toMatchObject({ kind: "sudden_stop", asset_key: `audit-it:${run}` });
+  });
+
+  it("records a signed-in dispatcher by name, verified, and refuses unsigned changes when sign-in is required", async () => {
+    const issuer = await createTestIssuer("http://oidc.test/realms/majid", "majid-api");
+    const signed = buildQueryApi({
+      store: new PgLatestPositionStore(pool),
+      geofences: store,
+      auth: { mode: "writes", verifier: issuer.verifier("majid-api") },
+    });
+    try {
+      const token = await issuer.token({ username: "dana", givenName: "Dana", familyName: "Rossi", sub: "u-dana", roles: ["dispatcher"] });
+      const created = await signed.inject({
+        method: "POST",
+        url: "/v1/geofences",
+        headers: { authorization: `Bearer ${token}`, "x-majid-actor": "someone.else" },
+        payload: { name: `Signed ${run}`, polygon },
+      });
+      expect(created.statusCode).toBe(201);
+      const id = created.json().id as string;
+      expect((await signed.inject({ method: "DELETE", url: `/v1/geofences/${id}`, headers: as })).statusCode).toBe(401);
+      expect((await signed.inject({ method: "DELETE", url: `/v1/geofences/${id}`, headers: { authorization: `Bearer ${token}` } })).statusCode).toBe(204);
+      const rows = await listAudit(pool, { resourceType: "geofence", resourceId: id });
+      expect(rows.map((r) => [r.action, r.actor])).toEqual([
+        ["geofence.created", "user:dana"],
+        ["geofence.deleted", "user:dana"],
+      ]);
+      expect(rows[0]!.details).toMatchObject({ actor_verified: true, sub: "u-dana", actor_name: "Dana Rossi", name: `Signed ${run}` });
+    } finally {
+      await signed.close();
+    }
   });
 
   it("leaves the chain intact", async () => {

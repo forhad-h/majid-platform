@@ -42,6 +42,10 @@ config:
   POSITION_STORE: redis
   GATEWAY_IDEMPOTENCY: redis
   GATEWAY_RATE_LIMIT_RPS: "50"
+  # Query API sign-in: every change needs an access token from this issuer with
+  # the dispatcher or admin role, so the audit log records who made it.
+  QUERY_API_AUTH: writes
+  OIDC_ISSUER: REPLACE_WITH_OIDC_ISSUER
 
 services:
   ingest-gateway: { replicas: 3 }

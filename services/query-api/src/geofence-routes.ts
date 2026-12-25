@@ -26,11 +26,17 @@ const AlertsQuery = z.object({
 const ACTOR = /^[A-Za-z0-9._@-]{1,64}$/;
 
 /**
- * Who a change is from, for the audit log. There is no sign-in on the query API
- * yet, so the name is whatever the caller sends in `x-majid-actor` (or
- * "anonymous"), recorded as unverified with the caller's address.
+ * Who a change is from, for the audit log. A signed-in caller (a valid access
+ * token, see auth.ts) is recorded by username, verified, with their subject and
+ * display name. Without sign-in (QUERY_API_AUTH off or optional) the name is
+ * whatever the caller sends in `x-majid-actor` (or "anonymous"), recorded as
+ * unverified with the caller's address.
  */
 export function changeActor(req: FastifyRequest): ChangeActor {
+  if (req.identity) {
+    const { username, sub, name } = req.identity;
+    return { actor: `user:${username}`, details: { actor_verified: true, sub, actor_name: name, ip: req.ip } };
+  }
   const raw = req.headers["x-majid-actor"];
   const name = typeof raw === "string" && ACTOR.test(raw.trim()) ? raw.trim() : "anonymous";
   return { actor: `api:${name}`, details: { actor_verified: false, ip: req.ip } };
