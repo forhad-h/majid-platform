@@ -1,0 +1,20 @@
+{
+  "name": "majid-database-errors",
+  "description": "TimescaleDB, Redis or Redpanda logged an ERROR, FATAL or PANIC line in the last 5 minutes. See the overview dashboard's latest database log lines.",
+  "stream_type": "logs",
+  "stream_name": "default",
+  "is_real_time": false,
+  "query_condition": {
+    "type": "sql",
+    "sql": "SELECT service_name, count(*) AS lines FROM \"default\" WHERE service_name IN ('majid-timescaledb', 'majid-redis', 'majid-redpanda') AND (body LIKE '%ERROR%' OR body LIKE '%FATAL%' OR body LIKE '%PANIC%') GROUP BY service_name"
+  },
+  "trigger_condition": {
+    "period": 5,
+    "operator": ">=",
+    "threshold": 1,
+    "frequency": 1,
+    "frequency_type": "minutes",
+    "silence": 30
+  },
+  "enabled": true
+}

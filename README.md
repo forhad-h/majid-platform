@@ -50,7 +50,7 @@ registry ([deployment guide](docs/deployment-guide.md)). Measured so far:
 - **Edge:** an agent that keeps recording offline and uploads its signed backlog
   in order, and asset state as Automerge documents that merge on reconnect.
 - **Operations:** OpenTelemetry traces, metrics and logs on a shared Collector and
-  OpenObserve with an overview dashboard; a tamper-evident audit log of device,
+  OpenObserve with an overview dashboard and five alert rules; a tamper-evident audit log of device,
   geofence, alert and dispatcher changes; a Helm chart with network policies,
   Kustomize overlays, Terraform for AWS (validated, not applied) and Argo CD.
 - **Regions and chaos:** three regions, active-active, with MirrorMaker 2 copying
@@ -104,7 +104,7 @@ More to run (`make help` lists everything):
 | `make dev-mqtt-bridge dev-fleet-sim` | 1,000 simulated vans over MQTT on the map (start the bridge first: EMQX asks it who may connect) |
 | `make dev-alert-engine` | geofence and sudden-stop alerts |
 | `make pki`, then `make dev-edge-agent` | a signed edge agent through the mTLS gateway (register the device first) |
-| `make obs-up obs-dashboards` | traces, metrics and logs in OpenObserve on :5080 |
+| `make obs-up obs-dashboards obs-alerts` | traces, metrics and logs in OpenObserve on :5080, with alerts (`make obs-alerts-listen` prints them) |
 | `make kind-up kind-demo` | `helm install` on kind, one fix through gateway and query API |
 | `make regions-up regions-demo` | kill a region under load; failover, nothing lost |
 | `make regions-up chaos` | the chaos suite and its report |

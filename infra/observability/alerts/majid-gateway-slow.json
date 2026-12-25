@@ -1,0 +1,20 @@
+{
+  "name": "majid-gateway-slow",
+  "description": "The ingest gateway's p95 request time stayed over 500 ms for 5 minutes (target: well under 100 ms). Check the writer's lag and Kafka.",
+  "stream_type": "traces",
+  "stream_name": "default",
+  "is_real_time": false,
+  "query_condition": {
+    "type": "sql",
+    "sql": "SELECT approx_percentile_cont(duration, 0.95) / 1000 AS p95_ms, count(*) AS requests FROM \"default\" WHERE operation_name IN ('POST /v1/telemetry', 'POST /v1/edge/sync') AND span_kind = '2' HAVING count(*) >= 20 AND approx_percentile_cont(duration, 0.95) / 1000 > 500"
+  },
+  "trigger_condition": {
+    "period": 5,
+    "operator": ">=",
+    "threshold": 1,
+    "frequency": 1,
+    "frequency_type": "minutes",
+    "silence": 15
+  },
+  "enabled": true
+}

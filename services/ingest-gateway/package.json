@@ -11,7 +11,7 @@
     "@majid/kafka": "0.1.0",
     "@majid/positions": "0.1.0",
     "@majid/telemetry": "0.1.0",
-    "bayt-al-hikma": "https://github.com/forhad-h/bayt-al-hikma/releases/download/v0.13.0/bayt-al-hikma-0.13.0.tgz",
+    "bayt-al-hikma": "https://github.com/forhad-h/bayt-al-hikma/releases/download/v0.14.0/bayt-al-hikma-0.14.0.tgz",
     "fastify": "^5.2.0"
   }
 }

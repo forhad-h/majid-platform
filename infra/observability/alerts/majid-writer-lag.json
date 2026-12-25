@@ -1,0 +1,20 @@
+{
+  "name": "majid-writer-lag",
+  "description": "A telemetry writer fetched a batch more than 50,000 messages behind its partition's end in the last 5 minutes: fixes reach TimescaleDB and the map late. Scale the writer or check the database.",
+  "stream_type": "metrics",
+  "stream_name": "majid_writer_consumer_lag_max",
+  "is_real_time": false,
+  "query_condition": {
+    "type": "sql",
+    "sql": "SELECT max(value) AS lag FROM \"majid_writer_consumer_lag_max\" HAVING max(value) > 50000"
+  },
+  "trigger_condition": {
+    "period": 5,
+    "operator": ">=",
+    "threshold": 1,
+    "frequency": 1,
+    "frequency_type": "minutes",
+    "silence": 15
+  },
+  "enabled": true
+}
