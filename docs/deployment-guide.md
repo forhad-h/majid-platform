@@ -20,7 +20,7 @@ the test of this guide.
 | An MQTT broker (EMQX) if vehicles use MQTT, with an mTLS listener on the device CA and HTTP authentication and authorization pointed at `http://<release>-mqtt-bridge:8096/mqtt/authn` and `/mqtt/authz` | the fleet bridge | `MQTT_URL`, `networkPolicy.mqttAuthFrom` |
 | HashiCorp Vault with the Kubernetes auth method | `DATABASE_URL`, `CLICKHOUSE_PASSWORD`, and for the MQTT bridge `MQTT_SERVICE_USERS` and `MQTT_BRIDGE_PASSWORD` | the chart's `secrets.vault` |
 | Argo CD | GitOps sync of the overlays | `deploy/argocd` |
-| An OpenTelemetry Collector and OpenObserve (or any OTLP backend) | traces, metrics, logs | `otel.endpoint` |
+| An OpenTelemetry Collector and OpenObserve (or any OTLP backend) | traces, metrics, logs; the alert rules in `infra/observability/alerts` notify `OBS_ALERT_WEBHOOK_URL` (your paging or chat webhook) once imported with `alerts.mjs` | `otel.endpoint` |
 | An OIDC provider (Keycloak, Auth0, Entra ID, Cognito) with a `majid-api` audience and `dispatcher` / `admin` roles | sign-in on the query API, so the audit log records who changed what | `OIDC_ISSUER`, `QUERY_API_AUTH` in the overlay's `config` |
 | A device CA you control | mTLS device identity | the gateway's `GATEWAY_TLS_*` |
 
