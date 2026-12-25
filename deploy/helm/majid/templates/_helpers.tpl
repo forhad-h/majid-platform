@@ -81,6 +81,10 @@ vault.hashicorp.com/agent-inject-template-env: |
   {{`{{- with secret "`}}{{ .Values.secrets.vault.path }}{{`" -}}`}}
   export DATABASE_URL="{{`{{ .Data.data.DATABASE_URL }}`}}"
   export CLICKHOUSE_PASSWORD="{{`{{ .Data.data.CLICKHOUSE_PASSWORD }}`}}"
+  {{`{{- if .Data.data.MQTT_SERVICE_USERS }}`}}
+  export MQTT_SERVICE_USERS="{{`{{ .Data.data.MQTT_SERVICE_USERS }}`}}"
+  export MQTT_PASSWORD="{{`{{ .Data.data.MQTT_BRIDGE_PASSWORD }}`}}"
+  {{`{{- end }}`}}
   {{`{{- end }}`}}
 {{- range $k, $v := .Values.secrets.vault.annotations }}
 {{ $k }}: {{ $v | quote }}

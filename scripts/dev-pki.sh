@@ -24,6 +24,9 @@ case "$cmd" in
     openssl x509 -req -in "$dir/gateway.csr" -CA "$dir/device-ca.crt" -CAkey "$dir/device-ca.key" -CAcreateserial \
       -days 365 -out "$dir/gateway.crt" -extfile "$dir/gateway.ext" 2>/dev/null
     rm -f "$dir/gateway.csr" "$dir/gateway.ext"
+    # The same certificate serves EMQX's mTLS listener; its container runs as
+    # another user, so the dev key must be readable. Never do this outside dev.
+    chmod 0644 "$dir/gateway.key"
     echo "device CA and gateway certificate in $dir"
     ;;
   device)

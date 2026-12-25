@@ -54,6 +54,15 @@ spec:
             - name: {{ $k }}
               value: {{ $v | quote }}
             {{- end }}
+            {{- if not $root.Values.secrets.vault.enabled }}
+            {{- range $k, $key := $svc.secretEnv }}
+            - name: {{ $k }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "majid.secretName" $root }}
+                  key: {{ $key }}
+            {{- end }}
+            {{- end }}
           {{- if $svc.port }}
           ports:
             - name: http

@@ -19,10 +19,17 @@ external:
   mqttUrl: mqtt://emqx.data.svc:1883
 
 secrets:
+  # The Vault path holds DATABASE_URL, CLICKHOUSE_PASSWORD, MQTT_SERVICE_USERS
+  # and MQTT_BRIDGE_PASSWORD.
   vault:
     enabled: true
     role: majid
     path: secret/data/majid/prod
+
+networkPolicy:
+  # The EMQX cluster in the data namespace calls the MQTT bridge's sign-in port.
+  mqttAuthFrom:
+    - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: data } }
 
 otel:
   endpoint: http://otel-collector.observability.svc:4318

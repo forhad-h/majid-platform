@@ -3,7 +3,7 @@ import { decodeTelemetryMessage } from "@majid/contracts";
 import { buildGateway } from "./app.ts";
 import { MemoryIdempotencyStore } from "./idempotency.ts";
 import { MemoryRateLimiter } from "./rate-limit.ts";
-import type { Device } from "./devices.ts";
+import type { Device } from "@majid/devices";
 import { generateSigningKeyPair, importSigningKey, signPositionEvent } from "bayt-al-hikma/signing";
 import type { TelemetryEvent } from "@majid/contracts";
 

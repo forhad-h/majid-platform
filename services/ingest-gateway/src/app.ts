@@ -13,7 +13,7 @@ import {
 } from "@majid/contracts";
 import type { Producer } from "@majid/kafka";
 import type { TLSSocket } from "node:tls";
-import type { Device, DeviceRegistry } from "./devices.ts";
+import type { Device, DeviceRegistry } from "@majid/devices";
 import type { IdempotencyStore, StoredResponse } from "./idempotency.ts";
 import type { RateLimiter } from "./rate-limit.ts";
 import { importVerifyKey, verifyPositionEvent } from "bayt-al-hikma/signing";

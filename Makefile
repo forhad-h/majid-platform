@@ -21,6 +21,7 @@ install: ## Install Node dependencies
 
 .PHONY: up
 up: ## Start Redpanda, TimescaleDB, Redis, EMQX and ClickHouse, then migrate, create topics and register schemas
+	@test -f .tmp/pki/device-ca.crt || scripts/dev-pki.sh init
 	$(COMPOSE) up -d --wait redpanda timescaledb redis emqx clickhouse
 	$(MAKE) migrate topics schema analytics-migrate
 

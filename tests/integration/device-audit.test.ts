@@ -5,7 +5,7 @@
  */
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createPool, listAudit, migrate, verifyAuditLog, type Pool } from "@majid/db";
-import { PgDeviceRegistry } from "../../services/ingest-gateway/src/devices.ts";
+import { PgDeviceRegistry } from "@majid/devices";
 
 const run = `${Date.now().toString(36)}${Math.floor(Math.random() * 1e6).toString(36)}`;
 const DEVICE = `it-audit-${run}`;

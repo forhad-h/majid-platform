@@ -10,16 +10,17 @@ import { createIdempotentProducer, createKafka, ensureTopics, registerTelemetryS
 import { MqttBridge } from "../../services/mqtt-bridge/src/bridge.ts";
 import { connectBridge } from "../../services/mqtt-bridge/src/connect.ts";
 import { Fleet, fixMessage } from "../../services/fleet-sim/src/fleet.ts";
+import { BRIDGE_LOGIN, MQTT_URL, SIM_LOGIN, connectRetrying, startTestAuth, type TestAuth } from "./mqtt-auth-helper.ts";
 
 const run = `${Date.now().toString(36)}${Math.floor(Math.random() * 1e6).toString(36)}`;
 const SOURCE = `fleet-it-${run}`;
-const MQTT_URL = process.env.MQTT_URL ?? "mqtt://localhost:1883";
 
 let producer: Producer;
 let consumer: Consumer;
 let bridge: MqttBridge;
 let bridgeClient: MqttClient;
 let publisher: MqttClient;
+let signIn: TestAuth;
 const events: TelemetryEvent[] = [];
 const dlq: { key: string | null; error: string | undefined }[] = [];
 
@@ -29,6 +30,7 @@ async function until(ok: () => boolean, timeoutMs = 30_000): Promise<void> {
 }
 
 beforeAll(async () => {
+  signIn = await startTestAuth();
   const kafka = createKafka(`it-fleet-${run}`);
   await ensureTopics(kafka);
   producer = createIdempotentProducer(kafka);
@@ -52,8 +54,8 @@ beforeAll(async () => {
 
   const schemaId = await registerTelemetrySchema(schemaRegistryFromEnv());
   bridge = new MqttBridge({ producer, encode: telemetryEncoder("protobuf", schemaId), source: SOURCE, flushMs: 20 });
-  bridgeClient = await connectBridge(bridge, { url: MQTT_URL, clientId: `it-bridge-${run}`, shareGroup: `it-${run}` });
-  publisher = await mqtt.connectAsync(MQTT_URL, { clientId: `it-pub-${run}` });
+  bridgeClient = await connectBridge(bridge, { url: MQTT_URL, clientId: `it-bridge-${run}`, shareGroup: `it-${run}`, ...BRIDGE_LOGIN });
+  publisher = await connectRetrying(MQTT_URL, { clientId: `it-pub-${run}`, ...SIM_LOGIN });
 });
 
 afterAll(async () => {
@@ -62,11 +64,12 @@ afterAll(async () => {
   // Drop the test's persistent session so the broker doesn't keep it.
   await bridgeClient?.endAsync();
   await mqtt
-    .connectAsync(MQTT_URL, { clientId: `it-bridge-${run}`, clean: true, protocolVersion: 5, properties: { sessionExpiryInterval: 0 } })
+    .connectAsync(MQTT_URL, { clientId: `it-bridge-${run}`, clean: true, protocolVersion: 5, properties: { sessionExpiryInterval: 0 }, ...BRIDGE_LOGIN })
     .then((c) => c.endAsync())
     .catch(() => undefined);
   await consumer?.disconnect();
   await producer?.disconnect();
+  await signIn?.close();
 });
 
 describe("fleet over MQTT", () => {

@@ -48,7 +48,10 @@ jobs:
           cache: npm
       - run: npm ci
       - name: Start dev stack
-        run: docker compose -f infra/compose/docker-compose.yml up -d --wait redpanda timescaledb redis emqx clickhouse
+        # The dev PKI first: EMQX's device listener (8883) mounts its certificates.
+        run: |
+          scripts/dev-pki.sh init
+          docker compose -f infra/compose/docker-compose.yml up -d --wait redpanda timescaledb redis emqx clickhouse
       - run: npm run db:migrate
       - run: npm run kafka:topics
       - name: Register the telemetry schema (BACKWARD)

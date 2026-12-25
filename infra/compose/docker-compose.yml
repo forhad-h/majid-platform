@@ -64,7 +64,10 @@ services:
 
   emqx:
     # MQTT broker for the fleet: vehicles publish to fleet/<id>/telemetry and the
-    # bridge (services/mqtt-bridge) moves fixes to Kafka. Anonymous access in dev.
+    # bridge (services/mqtt-bridge) moves fixes to Kafka. No anonymous clients:
+    # vehicles connect on 8883 with a device certificate (its name becomes the
+    # username), services on 1883 with a password, and EMQX asks the bridge
+    # (MQTT_AUTH_PORT, on the host) who may connect and publish where.
     image: emqx/emqx:5.8.6
     environment:
       EMQX_NODE__NAME: emqx@127.0.0.1
@@ -73,8 +76,30 @@ services:
       EMQX_MQTT__MAX_MQUEUE_LEN: "20000"
       EMQX_FORCE_SHUTDOWN__MAX_HEAP_SIZE: 256MB
       EMQX_DASHBOARD__DEFAULT_PASSWORD: majid-dev
+      EMQX_MQTT__PEER_CERT_AS_USERNAME: cn
+      EMQX_LISTENERS__SSL__DEFAULT__SSL_OPTIONS__CACERTFILE: /certs/device-ca.crt
+      EMQX_LISTENERS__SSL__DEFAULT__SSL_OPTIONS__CERTFILE: /certs/gateway.crt
+      EMQX_LISTENERS__SSL__DEFAULT__SSL_OPTIONS__KEYFILE: /certs/gateway.key
+      EMQX_LISTENERS__SSL__DEFAULT__SSL_OPTIONS__VERIFY: verify_peer
+      EMQX_LISTENERS__SSL__DEFAULT__SSL_OPTIONS__FAIL_IF_NO_PEER_CERT: "true"
+      EMQX_AUTHENTICATION: >-
+        [{mechanism = password_based, backend = http, method = post,
+          url = "http://${MAJID_MQTT_AUTH_HOST:-host.docker.internal}:${MAJID_MQTT_AUTH_PORT:-8096}/mqtt/authn",
+          body = {username = "$${username}", password = "$${password}", cn = "$${cert_common_name}", clientid = "$${clientid}"}}]
+      EMQX_AUTHORIZATION__NO_MATCH: deny
+      EMQX_AUTHORIZATION__CACHE__TTL: 10s
+      EMQX_AUTHORIZATION__SOURCES: >-
+        [{type = http, method = post,
+          url = "http://${MAJID_MQTT_AUTH_HOST:-host.docker.internal}:${MAJID_MQTT_AUTH_PORT:-8096}/mqtt/authz",
+          body = {username = "$${username}", topic = "$${topic}", action = "$${action}"}}]
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      # make up creates the dev PKI first (scripts/dev-pki.sh init).
+      - ../../.tmp/pki:/certs:ro
     ports:
       - "${MAJID_MQTT_PORT:-1883}:1883"
+      - "${MAJID_MQTTS_PORT:-8883}:8883"
       - "${MAJID_EMQX_DASHBOARD_PORT:-18083}:18083"
     healthcheck:
       test: ["CMD", "/opt/emqx/bin/emqx", "ctl", "status"]

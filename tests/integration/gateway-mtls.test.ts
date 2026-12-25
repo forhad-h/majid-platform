@@ -16,7 +16,7 @@ import type { FastifyInstance } from "fastify";
 import { createPool, migrate, type Pool } from "@majid/db";
 import { createRedis } from "@majid/positions";
 import { buildGateway } from "../../services/ingest-gateway/src/app.ts";
-import { PgDeviceRegistry } from "../../services/ingest-gateway/src/devices.ts";
+import { PgDeviceRegistry } from "@majid/devices";
 import { RedisIdempotencyStore } from "../../services/ingest-gateway/src/idempotency.ts";
 import { RedisRateLimiter } from "../../services/ingest-gateway/src/rate-limit.ts";
 

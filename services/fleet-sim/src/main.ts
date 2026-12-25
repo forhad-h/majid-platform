@@ -7,8 +7,17 @@ const log = pino({ name: "fleet-sim" });
 const config = loadConfig();
 const fleet = new Fleet({ ...config });
 
-const client = await mqtt.connectAsync(config.mqttUrl, { clientId: `fleet-sim-${process.pid}`, clean: true });
-log.info({ ...config }, "driving the simulated fleet over MQTT");
+const client = mqtt.connect(config.mqttUrl, {
+  clientId: `fleet-sim-${process.pid}`,
+  clean: true,
+  username: config.username,
+  password: config.password,
+  // The broker may refuse logins until it reaches the bridge's sign-in server.
+  reconnectOnConnackError: true,
+});
+client.on("error", (err) => log.warn({ err: err.message }, "mqtt"));
+await new Promise((resolve) => client.once("connect", resolve));
+log.info({ ...config, password: undefined }, "driving the simulated fleet over MQTT");
 
 let last = Date.now();
 let published = 0;

@@ -1,0 +1,13 @@
+{
+  "name": "@majid/devices",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@majid/contracts": "0.1.0",
+    "@majid/db": "0.1.0"
+  }
+}

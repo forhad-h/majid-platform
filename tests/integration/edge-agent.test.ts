@@ -17,7 +17,7 @@ import { createPool, migrate, type Pool } from "@majid/db";
 import { createIdempotentProducer, createKafka, ensureTopics, registerTelemetrySchema, schemaRegistryFromEnv, type Consumer, type Producer } from "@majid/kafka";
 import { importSigningKey, importVerifyKey, verifyPositionEvent } from "bayt-al-hikma/signing";
 import { buildGateway } from "../../services/ingest-gateway/src/app.ts";
-import { PgDeviceRegistry } from "../../services/ingest-gateway/src/devices.ts";
+import { PgDeviceRegistry } from "@majid/devices";
 import { MemoryIdempotencyStore } from "../../services/ingest-gateway/src/idempotency.ts";
 import { TelemetryWriter } from "../../services/telemetry-writer/src/consumer.ts";
 import { TelemetryRepository } from "../../services/telemetry-writer/src/repository.ts";

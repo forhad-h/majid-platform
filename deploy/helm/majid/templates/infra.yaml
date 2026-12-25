@@ -18,7 +18,15 @@
     "probe" (dict "httpGet" (dict "path" "/ping" "port" 8123)))
 }}
 {{- if .Values.infra.emqx.enabled }}
+{{- /* No anonymous clients: EMQX asks the MQTT bridge who may connect and publish. */ -}}
+{{- $auth := printf "http://%s-mqtt-bridge:8096/mqtt" .Release.Name }}
 {{- $stores = append $stores (dict "name" "emqx" "image" .Values.infra.emqx.image "ports" (list 1883) "memory" "512Mi"
+    "env" (dict
+      "EMQX_AUTHENTICATION" (printf "[{mechanism = password_based, backend = http, method = post, url = \"%s/authn\", body = {username = \"${username}\", password = \"${password}\", cn = \"${cert_common_name}\", clientid = \"${clientid}\"}}]" $auth)
+      "EMQX_AUTHORIZATION__NO_MATCH" "deny"
+      "EMQX_AUTHORIZATION__CACHE__TTL" "10s"
+      "EMQX_AUTHORIZATION__SOURCES" (printf "[{type = http, method = post, url = \"%s/authz\", body = {username = \"${username}\", topic = \"${topic}\", action = \"${action}\"}}]" $auth)
+      "EMQX_MQTT__PEER_CERT_AS_USERNAME" "cn")
     "probe" (dict "tcpSocket" (dict "port" 1883))) }}
 {{- end }}
 {{- range $s := $stores }}

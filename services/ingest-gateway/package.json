@@ -6,6 +6,7 @@
   "dependencies": {
     "@majid/contracts": "0.1.0",
     "@majid/db": "0.1.0",
+    "@majid/devices": "0.1.0",
     "@majid/edge-sync": "0.1.0",
     "@majid/kafka": "0.1.0",
     "@majid/positions": "0.1.0",

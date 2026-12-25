@@ -16,7 +16,7 @@ import { replayAsset } from "../../packages/edge-sync/src/replay.ts";
 import { buildGateway } from "../../services/ingest-gateway/src/app.ts";
 import { buildQueryApi } from "../../services/query-api/src/app.ts";
 import { PgLatestPositionStore } from "../../services/query-api/src/store.ts";
-import { PgDeviceRegistry } from "../../services/ingest-gateway/src/devices.ts";
+import { PgDeviceRegistry } from "@majid/devices";
 import { MemoryIdempotencyStore } from "../../services/ingest-gateway/src/idempotency.ts";
 import { EdgeAssetState } from "../../services/edge-agent/src/state.ts";
 import type { SyncSender } from "../../services/edge-agent/src/transport.ts";

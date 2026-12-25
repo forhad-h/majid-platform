@@ -17,8 +17,8 @@ the test of this guide.
 | TimescaleDB (managed, such as Timescale Cloud, or self-run) with PostGIS and h3 | positions and history | `DATABASE_URL` |
 | ClickHouse (managed or self-run) | 400-day analytics | `CLICKHOUSE_URL` |
 | A schema registry (Redpanda's, Confluent's or Apicurio) | v2 Protobuf telemetry | `SCHEMA_REGISTRY_URL` |
-| An MQTT broker (EMQX) if vehicles use MQTT | the fleet bridge | `MQTT_URL` |
-| HashiCorp Vault with the Kubernetes auth method | `DATABASE_URL` and `CLICKHOUSE_PASSWORD` | the chart's `secrets.vault` |
+| An MQTT broker (EMQX) if vehicles use MQTT, with an mTLS listener on the device CA and HTTP authentication and authorization pointed at `http://<release>-mqtt-bridge:8096/mqtt/authn` and `/mqtt/authz` | the fleet bridge | `MQTT_URL`, `networkPolicy.mqttAuthFrom` |
+| HashiCorp Vault with the Kubernetes auth method | `DATABASE_URL`, `CLICKHOUSE_PASSWORD`, and for the MQTT bridge `MQTT_SERVICE_USERS` and `MQTT_BRIDGE_PASSWORD` | the chart's `secrets.vault` |
 | Argo CD | GitOps sync of the overlays | `deploy/argocd` |
 | An OpenTelemetry Collector and OpenObserve (or any OTLP backend) | traces, metrics, logs | `otel.endpoint` |
 | A device CA you control | mTLS device identity | the gateway's `GATEWAY_TLS_*` |
