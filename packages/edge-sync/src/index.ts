@@ -1,7 +1,7 @@
 import * as A from "@automerge/automerge";
-import { appendAudit, withTransaction, type Pool } from "@majid/db";
+import { appendAudit, withTransaction, type Pool, type PoolClient } from "@majid/db";
 import { LamportClock, changesSince, decodeChanges, encodeChanges, mergeChanges, stableJson } from "bayt-al-hikma/crdt";
-import { conflictsIn, newAssetDoc, type AssetStateDoc } from "./doc.ts";
+import { actorFor, conflictsIn, newAssetDoc, type AssetStateDoc } from "./doc.ts";
 
 export * from "./doc.ts";
 
@@ -51,6 +51,37 @@ export interface SyncLogEntry {
   received_at: string;
 }
 
+/** A console's edit as plain fields; each one given changes that field. */
+export interface StateEdit {
+  status?: string;
+  /** null clears the driver. */
+  driver?: string | null;
+  odometer_km?: number;
+  add_note?: string;
+  add_cargo?: string;
+  remove_cargo?: string;
+}
+
+const EDIT_KEYS = ["status", "driver", "odometer_km", "add_note", "add_cargo", "remove_cargo"] as const;
+
+/** The edit's fields that change something, in a fixed order. */
+export function editedFields(edit: StateEdit): string[] {
+  return EDIT_KEYS.filter((k) => edit[k] !== undefined);
+}
+
+/** Applies an edit inside an Automerge change. */
+export function applyEdit(d: AssetStateDoc, edit: StateEdit): void {
+  if (edit.status !== undefined) d.status = edit.status;
+  if (edit.driver !== undefined) d.driver = edit.driver;
+  if (edit.odometer_km !== undefined) d.odometer_km = edit.odometer_km;
+  if (edit.add_note !== undefined) d.notes.push(edit.add_note);
+  if (edit.add_cargo !== undefined) d.cargo.push(edit.add_cargo);
+  if (edit.remove_cargo !== undefined) {
+    const i = d.cargo.indexOf(edit.remove_cargo);
+    if (i >= 0) d.cargo.splice(i, 1);
+  }
+}
+
 /** Thrown for a sync the server refuses (bad changes): the caller answers 422. */
 export class SyncRejected extends Error {}
 
@@ -70,55 +101,92 @@ export class PgEdgeSync {
       throw new SyncRejected((e as Error).message);
     }
     return withTransaction(this.pool, async (client) => {
-      const fresh = newAssetDoc();
-      await client.query("INSERT INTO asset_state (asset_key, doc, heads) VALUES ($1, $2, $3) ON CONFLICT (asset_key) DO NOTHING", [
-        assetKey,
-        Buffer.from(A.save(fresh)),
-        A.getHeads(fresh),
-      ]);
-      const row = (
-        await client.query<{ doc: Buffer; lamport: string }>("SELECT doc, lamport::text FROM asset_state WHERE asset_key = $1 FOR UPDATE", [
-          assetKey,
-        ])
-      ).rows[0]!;
-      let doc = A.load<AssetStateDoc>(new Uint8Array(row.doc));
-      const before = A.getHeads(doc);
-      try {
-        doc = mergeChanges(doc, incoming);
-      } catch (e) {
-        throw new SyncRejected(`changes do not apply: ${(e as Error).message}`);
-      }
-      const clock = new LamportClock(Number(row.lamport));
-      const lamport = clock.observe(req.lamport);
-      const after = A.getHeads(doc);
-      const added = changesSince(doc, before);
-      const conflicts = conflictsIn(doc);
-      await client.query("UPDATE asset_state SET doc = $2, heads = $3, lamport = $4, updated_at = NOW() WHERE asset_key = $1", [
-        assetKey,
-        Buffer.from(A.save(doc)),
-        after,
-        lamport,
-      ]);
-      if (added.length > 0) {
-        const op = { changes: encodeChanges(added), heads_before: before, heads_after: after, conflicts };
-        await client.query(
-          `INSERT INTO edge_sync_log (asset_id, asset_key, edge_device_id, crdt_op, lamport_ts)
-           VALUES ((SELECT id FROM assets WHERE source = split_part($1, ':', 1)
-                      AND external_id = substr($1, length(split_part($1, ':', 1)) + 2)), $1, $2, $3, $4)`,
-          [assetKey, deviceId ?? "unregistered", JSON.stringify(op), req.lamport],
-        );
-        if (audit) {
-          await appendAudit(client, {
-            actor: audit.actor,
-            action: "asset_state.edited",
-            resourceType: "asset_state",
-            resourceId: assetKey,
-            details: { ...audit.details, edge: deviceId, changes: added.length, heads_after: after, conflicts: Object.keys(conflicts) },
-          });
-        }
-      }
-      return { lamport, heads: after, changes: encodeChanges(changesSince(doc, req.heads)), conflicts: Object.keys(conflicts) };
+      const { doc, lamport } = await this.merge(client, assetKey, deviceId, incoming, req.lamport, audit);
+      return { lamport, heads: A.getHeads(doc), changes: encodeChanges(changesSince(doc, req.heads)), conflicts: Object.keys(conflictsIn(doc)) };
     });
+  }
+
+  /**
+   * An edit from an online dispatch console, as plain fields: the server makes it
+   * an Automerge change by the console's own actor and merges it like any edge's
+   * sync (so it meets vehicles' offline edits the same way), audited with `audit`.
+   * A console that works offline syncs changes itself through `sync`.
+   */
+  async edit(assetKey: string, consoleId: string, edit: StateEdit, audit: { actor: string; details?: Record<string, unknown> }): Promise<StoredState> {
+    const fields = editedFields(edit);
+    if (fields.length === 0) throw new SyncRejected("nothing to change");
+    const deviceId = `console:${consoleId}`;
+    await withTransaction(this.pool, async (client) => {
+      const current = await this.lockDoc(client, assetKey);
+      const mine = A.clone(current.doc, { actor: actorFor(deviceId) });
+      const next = A.change(mine, { message: `console edit: ${fields.join(", ")}` }, (d) => applyEdit(d, edit));
+      const changes = A.getChanges(current.doc, next);
+      await this.merge(client, assetKey, deviceId, changes, 0, { ...audit, details: { ...audit.details, fields } });
+    });
+    return (await this.state(assetKey))!;
+  }
+
+  /** The asset's document, created if new, locked for this transaction. */
+  private async lockDoc(client: PoolClient, assetKey: string): Promise<{ doc: A.Doc<AssetStateDoc>; lamport: number }> {
+    const fresh = newAssetDoc();
+    await client.query("INSERT INTO asset_state (asset_key, doc, heads) VALUES ($1, $2, $3) ON CONFLICT (asset_key) DO NOTHING", [
+      assetKey,
+      Buffer.from(A.save(fresh)),
+      A.getHeads(fresh),
+    ]);
+    const row = (
+      await client.query<{ doc: Buffer; lamport: string }>("SELECT doc, lamport::text FROM asset_state WHERE asset_key = $1 FOR UPDATE", [assetKey])
+    ).rows[0]!;
+    return { doc: A.load<AssetStateDoc>(new Uint8Array(row.doc)), lamport: Number(row.lamport) };
+  }
+
+  /** Merges changes into the asset's document, logs them, and audits a change when asked. */
+  private async merge(
+    client: PoolClient,
+    assetKey: string,
+    deviceId: string | null,
+    incoming: Uint8Array[],
+    edgeLamport: number,
+    audit?: { actor: string; details?: Record<string, unknown> },
+  ): Promise<{ doc: A.Doc<AssetStateDoc>; lamport: number }> {
+    const current = await this.lockDoc(client, assetKey);
+    let doc = current.doc;
+    const before = A.getHeads(doc);
+    try {
+      doc = mergeChanges(doc, incoming);
+    } catch (e) {
+      throw new SyncRejected(`changes do not apply: ${(e as Error).message}`);
+    }
+    const clock = new LamportClock(current.lamport);
+    const lamport = clock.observe(edgeLamport);
+    const after = A.getHeads(doc);
+    const added = changesSince(doc, before);
+    const conflicts = conflictsIn(doc);
+    await client.query("UPDATE asset_state SET doc = $2, heads = $3, lamport = $4, updated_at = NOW() WHERE asset_key = $1", [
+      assetKey,
+      Buffer.from(A.save(doc)),
+      after,
+      lamport,
+    ]);
+    if (added.length > 0) {
+      const op = { changes: encodeChanges(added), heads_before: before, heads_after: after, conflicts };
+      await client.query(
+        `INSERT INTO edge_sync_log (asset_id, asset_key, edge_device_id, crdt_op, lamport_ts)
+         VALUES ((SELECT id FROM assets WHERE source = split_part($1, ':', 1)
+                    AND external_id = substr($1, length(split_part($1, ':', 1)) + 2)), $1, $2, $3, $4)`,
+        [assetKey, deviceId ?? "unregistered", JSON.stringify(op), edgeLamport],
+      );
+      if (audit) {
+        await appendAudit(client, {
+          actor: audit.actor,
+          action: "asset_state.edited",
+          resourceType: "asset_state",
+          resourceId: assetKey,
+          details: { ...audit.details, edge: deviceId, changes: added.length, heads_after: after, conflicts: Object.keys(conflicts) },
+        });
+      }
+    }
+    return { doc, lamport };
   }
 
   async state(assetKey: string): Promise<StoredState | null> {

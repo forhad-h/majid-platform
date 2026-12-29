@@ -86,6 +86,24 @@ may draw, vera only watches; password `majid-demo`; a password-grant client
 its alert, and checks that the audit log names `user:dana`, verified.
 
 Still open: the map's issuer is fixed at build time (a runtime setting would let
+one image serve several environments); the live WebSocket feed does not check
+tokens (it only reads).
+
+## Update, 2026-12-29: acknowledging and dispatching from the map
+
+The alerts panel has an Acknowledge button on each open alert, and each alert
+opens its vehicle. The vehicle panel shows its dispatch state (status, driver,
+cargo, the last notes, and any field edited in two places at once) and, for a
+signed-in user, a form to change the status and driver and add a note. The form
+sends plain fields (`PATCH /v1/assets/:key/state`); the server turns them into an
+Automerge change by the console's own actor (`console:map`) and merges it like any
+edge's sync (`PgEdgeSync.edit`), so the van picks the edit up on its next sync and
+the replay tool still rebuilds the same state. Each edit is audited as
+`asset_state.edited` with the fields it changed. CI signs in as dana, acknowledges
+the alert her geofence raised, sets that van to loading with a note, and checks all
+three audit rows name `user:dana`, verified. A console that must work offline still
+syncs Automerge changes itself (`POST .../state/sync`).
+
 one image serve several environments); the dispatch console's edits and alert
 acknowledgements have no buttons on the map yet, so only the API exercises them
 signed in; the live WebSocket feed does not check tokens (it only reads).

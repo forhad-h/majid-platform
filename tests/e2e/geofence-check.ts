@@ -38,6 +38,8 @@ await mkdir(out, { recursive: true });
 const before = new Set(((await (await fetch(`${api}/v1/geofences`)).json()) as { geofences: { id: string }[] }).geofences.map((g) => g.id));
 const browser = await chromium.launch({ args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--ignore-gpu-blocklist"] });
 let createdId: string | null = null;
+let editedAsset: string | null = null;
+let acknowledgedAlert: string | null = null;
 try {
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
   await page.goto(mapUrl);
@@ -75,6 +77,27 @@ try {
     { timeout: 45_000 },
   );
   console.log(`alert on the map: ${await line.jsonValue()}`);
+
+  // The dispatcher acknowledges that alert and edits the vehicle's dispatch state from the map.
+  const alertItem = page.locator('[data-testid="alerts"] li', { hasText: `entered ${mine.name}` }).first();
+  const alertId = await alertItem.getAttribute("data-alert-id");
+  const assetKey = await page.evaluate(
+    (id) => fetch(`/api/v1/alerts?limit=50`).then((r) => r.json()).then((b: { alerts: { id: string; asset_key: string }[] }) => b.alerts.find((a) => a.id === id)?.asset_key ?? null),
+    alertId,
+  );
+  await alertItem.locator('[data-testid="acknowledge-alert"]').click();
+  await page.waitForSelector(`[data-alert-id="${alertId}"] [data-testid="alert-acknowledged"]`, { timeout: 15_000 });
+  console.log(`acknowledged the alert ${alertId} on the map`);
+  await page.locator(`[data-alert-id="${alertId}"] [data-testid="alert-asset"]`).click();
+  await page.waitForSelector('[data-testid="dispatch-status-input"]', { timeout: 15_000 });
+  const note = `checked by e2e ${Date.now().toString(36)}`;
+  await page.selectOption('[data-testid="dispatch-status-input"]', "loading");
+  await page.fill('[data-testid="dispatch-note-input"]', note);
+  await page.click('[data-testid="dispatch-save"]');
+  await page.waitForFunction(() => document.querySelector('[data-testid="dispatch-status"]')?.textContent === "loading", null, { timeout: 15_000 });
+  console.log(`set ${assetKey} to loading with a note from the map`);
+  editedAsset = assetKey;
+  acknowledgedAlert = alertId;
   await page.waitForTimeout(500);
   await page.screenshot({ path: `${out}/geofence.png` });
 
@@ -86,6 +109,17 @@ try {
         throw new Error(`audit log has ${created?.actor ?? "nothing"} (verified: ${String(created?.details?.actor_verified)}) for the drawn geofence`);
       }
       console.log(`audit log: geofence.created by ${created.actor} (${String(created.details?.actor_name)}), verified`);
+      for (const [type, id, action] of [
+        ["alert", acknowledgedAlert, "alert.acknowledged"],
+        ["asset_state", editedAsset, "asset_state.edited"],
+      ] as const) {
+        const rows = await listAudit(pool, { resourceType: type, resourceId: id! });
+        const row = rows.filter((r) => r.action === action).at(-1);
+        if (row?.actor !== `user:${signInUser}` || row.details?.actor_verified !== true) {
+          throw new Error(`audit log has ${row?.actor ?? "nothing"} for ${action} on ${id}`);
+        }
+        console.log(`audit log: ${action} by ${row.actor}, verified`);
+      }
     } finally {
       await pool.end();
     }
