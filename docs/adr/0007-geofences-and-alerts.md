@@ -15,7 +15,7 @@ prefilter over each geofence's covering plus an exact point-in-polygon test.
 1. **The shared evaluator, not a new one.** Ibn Majid stores each polygon in
    PostGIS with its covering (`covering_resolution`, `covering_cells BIGINT[]`,
    from `coveringFor`) and builds a `GeofenceIndex` from those rows. Geofences may
-   not cross the antimeridian yet (the API says so); everything else from plan 04's
+   cross the antimeridian since 2026-12-29 (see the update below); everything else from plan 04's
    GeoJSON polygon parsing applies.
 2. **A TypeScript consumer, not Flink.** `services/alert-engine` is a consumer
    group of its own on `telemetry.raw`, like the writer and the position cache.
