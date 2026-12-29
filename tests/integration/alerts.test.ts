@@ -132,6 +132,20 @@ describe("alert engine", () => {
     expect(rows.map((r) => [r.kind, r.geofence_id])).toEqual([["geofence_enter", g.id]]);
   });
 
+  it("alerts on a geofence across the antimeridian, stored and read back the short way round", async () => {
+    const dateLine: GeoJsonPolygon = { type: "Polygon", coordinates: [[[179, -1], [-179, -1], [-179, 1], [179, 1], [179, -1]]] };
+    const g = await store.create({ name: `Date line ${run}`, polygon: dateLine });
+    created.push(g.id);
+    expect((await store.get(g.id))!.polygon).toEqual(dateLine);
+    await new Promise((r) => setTimeout(r, 1500));
+    await send(fix("ship1", 0, -178), fix("ship1", 0, -179.5), fix("ship1", 0, 179.5), fix("ship1", 0, 178));
+    const rows = await until(() => alertsFor("ship1"), (r) => r.length >= 2);
+    expect(rows.map((r) => [r.kind, r.geofence_id])).toEqual([
+      ["geofence_enter", g.id],
+      ["geofence_exit", g.id],
+    ]);
+  });
+
   it("alerts on a sudden stop", async () => {
     await send(fix("van1", 40, 5, 15), fix("van1", 40.0001, 5, 0));
     const rows = await until(() => alertsFor("van1"), (r) => r.length >= 1);

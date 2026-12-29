@@ -15,3 +15,10 @@ describe("geofence drawing", () => {
     expect(alertLine(a, Date.parse("2026-12-23T10:05:00Z"))).toBe("SWR123 entered Zurich · 5 min ago");
   });
 });
+
+describe("drawing across the antimeridian", () => {
+  it("folds the map's longitudes past 180° back into -180..180", () => {
+    expect(ringFromClicks([[179, 0], [181, 0], [181, 1]])).toEqual([[179, 0], [-179, 0], [-179, 1], [179, 0]]);
+    expect(ringFromClicks([[370, 0], [371, 0], [371, 1]])).toEqual([[10, 0], [11, 0], [11, 1], [10, 0]]);
+  });
+});

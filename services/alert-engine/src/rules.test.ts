@@ -133,4 +133,18 @@ describe("RuleEngine state across a restart", () => {
     other.restore([{ ...held, inside: ["airport", "apron"] }]);
     expect(other.snapshot(["opensky:4b1815"])[0]!.inside).toEqual(["airport"]);
   });
+
+  it("alerts on a geofence across the antimeridian, entered from either side", () => {
+    // 179°E to 179°W, written the short way round.
+    const dateLine: GeoJsonPolygon = { type: "Polygon", coordinates: [[[179, -1], [-179, -1], [-179, 1], [179, 1], [179, -1]]] };
+    const engine = new RuleEngine(
+      { geofences: [{ id: "dl", polygon: dateLine, covering: coveringFor(dateLine) }], names: new Map([["dl", "Date line"]]), rules: new Map() },
+      null,
+    );
+    const ship = (lon: number) => fix(0, lon, { source: "ais", external_id: "ship-1", callsign: "MV ONE", asset_type: "vessel" });
+    expect(engine.evaluate(ship(-178))).toEqual([]); // outside, west of 179°W
+    expect(engine.evaluate(ship(-179.5)).map((a) => [a.kind, a.geofence_id])).toEqual([["geofence_enter", "dl"]]);
+    expect(engine.evaluate(ship(179.5))).toEqual([]); // still inside, across 180°
+    expect(engine.evaluate(ship(178)).map((a) => [a.kind, a.geofence_id])).toEqual([["geofence_exit", "dl"]]);
+  });
 });
