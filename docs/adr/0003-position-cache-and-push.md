@@ -88,3 +88,32 @@ for the current-position cache and a WebSocket gateway with a Redis adapter.
 - An empty cache (a fresh Redis) fills as fixes arrive; there is no warm-up from
   the database yet. With OpenSky's anonymous polling every few minutes that can
   leave the map sparse for one poll interval after a Redis restart.
+
+## Update, 2026-12-29: sign-in on the live feed
+
+A browser can't send an `Authorization` header on a WebSocket, and a token in the
+URL would land in access logs. So the map sends its access token in the first
+message (`{ type: "auth", token }`) and again a minute before it expires;
+`getAccessToken` renews it on the way. The gateway checks it with the same verifier
+as the query API (audience `majid-api`), answers `signed_in`, and holds a subscribe
+sent right behind the token until the check is done. The connection logic is
+bayt-al-hikma 0.18.0's `SocketAuth`, so other platforms' feeds can use it.
+
+`LIVE_GATEWAY_AUTH` picks how strict: `off` (default without `OIDC_ISSUER`),
+`optional` (default with one: tokens are taken and the gateway knows who is
+watching, anonymous viewers still see positions, as the query API's reads in
+`writes` mode) or `required` (no data before a good token; a connection that
+hasn't signed in within 10 s, or whose token expired without a renewal, is closed
+with 4401, and one without a role in `LIVE_GATEWAY_ROLES` with 4403). Pair
+`required` with `QUERY_API_AUTH=all`, or the polling fallback still shows positions;
+the map sends its token with each poll too. When the feed turns a viewer away the map
+says "Sign in to see live positions", and signing in reconnects at once.
+
+The query API now answers CORS preflights from `QUERY_API_CORS_ORIGINS` (methods,
+`authorization`, `content-type`, `x-console-id`), before routing and sign-in, so a
+map served from another origin can send tokens and changes. Same-origin setups (the
+dev proxy, the map image's nginx) don't need it.
+
+CI runs the gateway with the dev Keycloak as issuer, and the map test checks that
+the feed knows the map as Dana once she signs in.
+

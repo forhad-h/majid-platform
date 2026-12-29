@@ -1,10 +1,10 @@
 import { DEFAULT_H3_RESOLUTION, decodeTelemetryMessage, Topics } from "@majid/contracts";
-import { toRow, type ClickHouse, type TelemetryRow } from "@majid/analytics";
+import { newRows, toRow, type ClickHouse, type TelemetryRow } from "@majid/analytics";
 import { telemetryTopics, type Consumer, type Kafka } from "@majid/kafka";
 
 export interface AnalyticsSinkOptions {
   kafka: Kafka;
-  clickhouse: Pick<ClickHouse, "insert">;
+  clickhouse: Pick<ClickHouse, "insert" | "query">;
   groupId?: string;
   fromBeginning?: boolean;
   h3Resolution?: number;
@@ -15,6 +15,8 @@ export interface SinkStats {
   batches: number;
   rows: number;
   skipped: number;
+  /** Fixes already in ClickHouse (a failover copy or a redelivered batch), not inserted again. */
+  duplicates: number;
 }
 
 /** Decodes a batch of Kafka values into ClickHouse rows; undecodable ones are skipped (the writer dead-letters them). */
@@ -30,13 +32,18 @@ export function toRows(values: (Buffer | null)[], h3Resolution: number): { rows:
 }
 
 /**
- * Copies `telemetry.raw` into ClickHouse in its own consumer group, one insert per
- * Kafka batch, committing offsets only after the insert. A crash means the batch is
- * inserted again; the ReplacingMergeTree keeps one row per (source, asset, ts).
+ * Copies `telemetry.raw` (and the topics mirrored from other regions) into
+ * ClickHouse in its own consumer group, one insert per Kafka batch, committing
+ * offsets only after the insert. Before inserting it drops the fixes ClickHouse
+ * already holds, so the rollups count each fix once: a fix two regions accepted
+ * during a failover arrives on two topics, and a crash redelivers a batch. Lookup
+ * and insert run one batch at a time, so two copies in concurrent batches can't
+ * both pass; that is why the sink runs as one replica per region.
  */
 export class AnalyticsSink {
-  readonly stats: SinkStats = { batches: 0, rows: 0, skipped: 0 };
+  readonly stats: SinkStats = { batches: 0, rows: 0, skipped: 0, duplicates: 0 };
   private readonly consumer: Consumer;
+  private serial: Promise<unknown> = Promise.resolve();
 
   constructor(private readonly opts: AnalyticsSinkOptions) {
     this.consumer = opts.kafka.consumer({ groupId: opts.groupId ?? "analytics-sink", allowAutoTopicCreation: false });
@@ -59,15 +66,27 @@ export class AnalyticsSink {
           batch.messages.map((m) => m.value),
           res,
         );
-        await this.opts.clickhouse.insert("telemetry", rows);
+        const { inserted, duplicates } = await this.store(rows);
         resolveOffset(batch.lastOffset());
         await commitOffsetsIfNecessary();
         await heartbeat();
         this.stats.batches += 1;
-        this.stats.rows += rows.length;
+        this.stats.rows += inserted;
         this.stats.skipped += skipped;
+        this.stats.duplicates += duplicates;
       },
     });
+  }
+
+  /** Inserts the rows ClickHouse doesn't hold yet; one call at a time. */
+  store(rows: readonly TelemetryRow[]): Promise<{ inserted: number; duplicates: number }> {
+    const run = this.serial.then(async () => {
+      const fresh = await newRows(this.opts.clickhouse, rows);
+      await this.opts.clickhouse.insert("telemetry", fresh.rows);
+      return { inserted: fresh.rows.length, duplicates: fresh.duplicates };
+    });
+    this.serial = run.catch(() => undefined);
+    return run;
   }
 
   async stop(): Promise<void> {

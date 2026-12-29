@@ -1,5 +1,6 @@
 import { createRedis, PositionCache } from "@majid/positions";
 import { buildLiveGateway } from "./app.ts";
+import { liveAuthFromEnv } from "./auth.ts";
 import { connectHub, LiveHub } from "./hub.ts";
 
 const port = Number(process.env.LIVE_GATEWAY_PORT ?? 8091);
@@ -20,6 +21,7 @@ const app = await buildLiveGateway({
   search: (q) => cache.search(q),
   ping: () => cache.ping(),
   allowedOrigins,
+  auth: liveAuthFromEnv(),
   logger: { level: process.env.LOG_LEVEL ?? "info" },
 });
 await app.listen({ host: "0.0.0.0", port });

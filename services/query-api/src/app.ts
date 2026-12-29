@@ -176,8 +176,17 @@ export function buildQueryApi(opts: QueryApiOptions): FastifyInstance {
   if (cors.size > 0) {
     app.addHook("onRequest", async (req, reply) => {
       const origin = req.headers.origin;
-      if (origin && cors.has(origin)) {
-        reply.header("access-control-allow-origin", origin).header("vary", "origin");
+      if (!origin || !cors.has(origin)) return;
+      reply.header("access-control-allow-origin", origin).header("vary", "origin");
+      // A browser asks first before a change or a request with a token: answer here,
+      // before routing and sign-in, which would refuse an OPTIONS.
+      if (req.method === "OPTIONS" && req.headers["access-control-request-method"]) {
+        return reply
+          .code(204)
+          .header("access-control-allow-methods", "GET, POST, PUT, PATCH, DELETE")
+          .header("access-control-allow-headers", "authorization, content-type, x-console-id")
+          .header("access-control-max-age", "600")
+          .send();
       }
     });
   }

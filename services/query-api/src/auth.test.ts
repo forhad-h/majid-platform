@@ -7,7 +7,7 @@ import { apiAuthFromEnv, type AuthMode } from "./auth.ts";
 const polygon = { type: "Polygon", coordinates: [[[8.5, 47.3], [8.6, 47.3], [8.6, 47.4], [8.5, 47.4], [8.5, 47.3]]] };
 const issuer = await createTestIssuer("http://oidc.test/realms/majid", "majid-api");
 
-function setup(mode: AuthMode) {
+function setup(mode: AuthMode, corsOrigins?: string[]) {
   const created = { id: "00000000-0000-0000-0000-000000000001", name: "Zurich", polygon, rules: { enter: true, exit: true }, active: true };
   const geofences = {
     list: vi.fn(async () => []),
@@ -22,6 +22,7 @@ function setup(mode: AuthMode) {
     store: { latest: async () => [], near: async () => [], ping: async () => {} },
     geofences,
     auth: { mode, verifier: issuer.verifier("majid-api"), writeRoles: ["dispatcher", "admin"] },
+    ...(corsOrigins ? { corsOrigins } : {}),
   });
   const create = (headers: Record<string, string> = {}) => app.inject({ method: "POST", url: "/v1/geofences", payload: { name: "Zurich", polygon }, headers });
   return { app, geofences, create };
@@ -69,6 +70,29 @@ describe("query API sign-in", () => {
     expect((await create({ authorization: "Bearer not-a-token" })).statusCode).toBe(401);
     expect((await create(await bearer({ username: "dana", roles: ["admin"] }))).statusCode).toBe(201);
     expect(geofences.create).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({ actor: "user:dana" }));
+  });
+});
+
+describe("CORS preflight", () => {
+  it("answers an allowed origin's preflight before sign-in, and nobody else's", async () => {
+    const { app, geofences } = setup("all", ["https://map.example"]);
+    const ask = (origin: string) =>
+      app.inject({
+        method: "OPTIONS",
+        url: "/v1/geofences",
+        headers: { origin, "access-control-request-method": "POST", "access-control-request-headers": "authorization, content-type" },
+      });
+    const ok = await ask("https://map.example");
+    expect(ok.statusCode).toBe(204);
+    expect(ok.headers).toMatchObject({
+      "access-control-allow-origin": "https://map.example",
+      "access-control-allow-methods": "GET, POST, PUT, PATCH, DELETE",
+      "access-control-allow-headers": "authorization, content-type, x-console-id",
+    });
+    const other = await ask("https://evil.example");
+    expect(other.statusCode).not.toBe(204);
+    expect(other.headers["access-control-allow-origin"]).toBeUndefined();
+    expect(geofences.create).not.toHaveBeenCalled();
   });
 });
 

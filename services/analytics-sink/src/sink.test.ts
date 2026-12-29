@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { encodeTelemetryMessage, encodeTelemetryMessageV2, type TelemetryEvent } from "@majid/contracts";
 import { splitStatements } from "@majid/analytics";
-import { toRows } from "./sink.ts";
+import { AnalyticsSink, toRows } from "./sink.ts";
 
 const e: TelemetryEvent = {
   schema_version: 1,
@@ -40,5 +40,30 @@ describe("analytics sink", () => {
 
   it("splits a migration file into statements", () => {
     expect(splitStatements("-- note\nCREATE TABLE a (x UInt8);\n\nCREATE VIEW b AS\nSELECT 1;\n")).toEqual(["CREATE TABLE a (x UInt8)", "CREATE VIEW b AS\nSELECT 1"]);
+  });
+});
+
+describe("analytics sink storing", () => {
+  it("looks up and inserts one batch at a time, so a copy in a concurrent batch is caught", async () => {
+    const stored = new Set<string>();
+    const ch = {
+      query: async (sql: string) => {
+        await new Promise((r) => setTimeout(r, 5));
+        const rows = [...stored].map((k) => {
+          const [source, external_id, ms] = k.split("|");
+          return { source, external_id, ts_ms: Number(ms) };
+        });
+        return { rows: rows.filter((x) => sql.includes(`'${x.external_id}'`)) as never[], elapsedMs: 0, rowsRead: 0 };
+      },
+      insert: async (_t: string, rows: readonly object[]) => {
+        await new Promise((r) => setTimeout(r, 5));
+        for (const row of rows as { source: string; external_id: string; ts: string }[]) stored.add(`${row.source}|${row.external_id}|${Date.parse(row.ts)}`);
+      },
+    };
+    const sink = new AnalyticsSink({ kafka: { consumer: () => ({}) } as never, clickhouse: ch });
+    const [row] = toRows([encodeTelemetryMessage(e)], 8).rows;
+    const results = await Promise.all([sink.store([row!]), sink.store([row!]), sink.store([row!])]);
+    expect(results.map((x) => x.inserted)).toEqual([1, 0, 0]);
+    expect(stored.size).toBe(1);
   });
 });

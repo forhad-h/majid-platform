@@ -35,10 +35,16 @@ export interface LiveFeedOptions {
   /** Backoff for reconnects: first delay and cap (ms). */
   reconnectMs?: [first: number, max: number];
   connectTimeoutMs?: number;
+  /**
+   * The signed-in user's access token, or null when signed out. Sent to the gateway
+   * on connect and again before it expires, and with each poll of the query API.
+   */
+  token?: () => Promise<string | null>;
 }
 
 type ServerMessage =
-  | { type: "hello"; server_time: string; heartbeat_ms: number }
+  | { type: "hello"; server_time: string; heartbeat_ms: number; auth?: "off" | "optional" | "required" }
+  | { type: "signed_in"; username: string; expires_at: string }
   | { type: "snapshot"; id: number | null; server_time: string; truncated: boolean; assets: AssetPosition[] }
   | { type: "delta"; server_time: string; assets: AssetPosition[]; left: string[] }
   | { type: "heartbeat"; server_time: string }
@@ -61,6 +67,10 @@ export class LiveFeed {
   private heartbeatMs = 10_000;
   private lastMessageAt = 0;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private renewTimer: ReturnType<typeof setTimeout> | null = null;
+  private feedAuth: "off" | "optional" | "required" = "off";
+  /** Who the gateway knows this connection as, or null. */
+  signedInAs: string | null = null;
   private connectTimer: ReturnType<typeof setTimeout> | null = null;
   private pollTimer: ReturnType<typeof setInterval> | null = null;
   private pollAbort: AbortController | null = null;
@@ -92,9 +102,9 @@ export class LiveFeed {
 
   stop(): void {
     this.stopped = true;
-    for (const t of [this.reconnectTimer, this.connectTimer]) if (t) clearTimeout(t);
+    for (const t of [this.reconnectTimer, this.connectTimer, this.renewTimer]) if (t) clearTimeout(t);
     if (this.housekeepingTimer) clearInterval(this.housekeepingTimer);
-    this.reconnectTimer = this.connectTimer = this.housekeepingTimer = null;
+    this.reconnectTimer = this.connectTimer = this.housekeepingTimer = this.renewTimer = null;
     this.stopPolling();
     const ws = this.ws;
     this.ws = null;
@@ -109,6 +119,33 @@ export class LiveFeed {
     if (this.ws && this.ws.readyState === 1) this.sendSubscribe();
     if (this.pollTimer) void this.poll();
     this.emit();
+  }
+
+  /**
+   * The user signed in, out or got a new token: send it to the gateway now, or
+   * reconnect at once when the gateway closed a connection that had none.
+   */
+  renewSignIn(): void {
+    if (this.stopped) return;
+    if (this.ws && this.ws.readyState === 1) {
+      void this.sendAuth(this.ws).then(() => {
+        if (this.view !== undefined && this.mode !== "live") this.sendSubscribe();
+      });
+    } else if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+      this.attempts = 0;
+      this.connect();
+    }
+    if (this.pollTimer) void this.poll();
+  }
+
+  /** Sends the current token, if any; resolves once it is on the wire. */
+  private async sendAuth(ws: WebSocket): Promise<boolean> {
+    const token = await this.opts.token?.().catch(() => null);
+    if (!token || this.ws !== ws || ws.readyState !== 1) return false;
+    ws.send(JSON.stringify({ type: "auth", token }));
+    return true;
   }
 
   private connect(): void {
@@ -127,7 +164,14 @@ export class LiveFeed {
       if (this.connectTimer) clearTimeout(this.connectTimer);
       this.connectTimer = null;
       this.lastMessageAt = this.now();
-      if (this.view !== undefined) this.sendSubscribe();
+      // The token goes first; the gateway holds a subscribe sent behind it until it is checked.
+      if (!this.opts.token) {
+        if (this.view !== undefined) this.sendSubscribe();
+        return;
+      }
+      void this.sendAuth(ws).then(() => {
+        if (this.ws === ws && this.view !== undefined) this.sendSubscribe();
+      });
     };
     ws.onmessage = (e: MessageEvent) => {
       if (this.ws !== ws) return;
@@ -137,8 +181,12 @@ export class LiveFeed {
         // A frame we can't read; the next snapshot or delta puts things right.
       }
     };
-    ws.onclose = () => {
+    ws.onclose = (e?: CloseEvent) => {
       if (this.ws !== ws) return;
+      this.signedInAs = null;
+      if (e?.code === 4401 || e?.code === 4403) {
+        this.error = e.code === 4403 ? "Your account may not watch live positions" : "Sign in to see live positions";
+      }
       this.ws = null;
       this.onSocketGone();
     };
@@ -179,7 +227,19 @@ export class LiveFeed {
     switch (m.type) {
       case "hello":
         if (m.heartbeat_ms > 0) this.heartbeatMs = m.heartbeat_ms;
+        this.feedAuth = m.auth ?? "off";
         return;
+      case "signed_in": {
+        this.signedInAs = m.username;
+        // Renew a minute before the token runs out (getAccessToken renews it when it is close).
+        if (this.renewTimer) clearTimeout(this.renewTimer);
+        const inMs = Math.max(5_000, Date.parse(m.expires_at) - (received + this.skewMs) - 60_000);
+        this.renewTimer = setTimeout(() => {
+          this.renewTimer = null;
+          this.renewSignIn();
+        }, Math.min(inMs, 2 ** 31 - 1));
+        return;
+      }
       case "snapshot":
         if (m.id !== this.subId) return; // answer to an older view
         this.replace(m.assets, m.truncated);
@@ -208,6 +268,10 @@ export class LiveFeed {
         }
         return;
       case "error":
+        if (m.error === "unauthorized" && this.feedAuth === "required") {
+          this.error = "Sign in to see live positions";
+          this.emit();
+        }
         console.warn(`live gateway: ${m.error}: ${m.detail}`);
         return;
     }
@@ -245,6 +309,7 @@ export class LiveFeed {
         { bbox: this.view, maxAgeSeconds: this.opts.maxAgeSeconds },
         abort.signal,
         this.opts.fetchImpl,
+        await this.authHeader(),
       );
       if (abort.signal.aborted || this.mode !== "polling") return;
       const received = this.now();
@@ -257,6 +322,11 @@ export class LiveFeed {
       this.error = (e as Error).message;
     }
     this.emit();
+  }
+
+  private async authHeader(): Promise<Record<string, string>> {
+    const token = await this.opts.token?.().catch(() => null);
+    return token ? { authorization: `Bearer ${token}` } : {};
   }
 
   private housekeeping(): void {

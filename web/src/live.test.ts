@@ -29,7 +29,7 @@ class FakeSocket {
   sent: Record<string, unknown>[] = [];
   onopen: (() => void) | null = null;
   onmessage: ((e: { data: string }) => void) | null = null;
-  onclose: (() => void) | null = null;
+  onclose: ((e?: { code: number }) => void) | null = null;
   onerror: (() => void) | null = null;
   constructor(readonly url: string) {
     FakeSocket.all.push(this);
@@ -37,10 +37,10 @@ class FakeSocket {
   send(data: string) {
     this.sent.push(JSON.parse(data) as Record<string, unknown>);
   }
-  close() {
+  close(code = 1000) {
     if (this.readyState === 3) return;
     this.readyState = 3;
-    this.onclose?.();
+    this.onclose?.({ code });
   }
   open() {
     this.readyState = 1;
@@ -221,5 +221,57 @@ describe("helpers", () => {
   it("checks a point against a view box across the antimeridian", () => {
     expect(viewBoxContains({ minLon: 170, minLat: -30, maxLon: -170, maxLat: 0 }, -179, -10)).toBe(true);
     expect(viewBoxContains({ minLon: 170, minLat: -30, maxLon: -170, maxLat: 0 }, 0, -10)).toBe(false);
+  });
+});
+
+describe("LiveFeed sign-in", () => {
+  it("sends the token before subscribing, renews it before expiry, and sends it with polls", async () => {
+    let token = "t1";
+    const { f, fetchImpl } = feed({ token: async () => token });
+    f.start();
+    f.setView(SWISS);
+    const ws = latestSocket();
+    ws.open();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(ws.sent.map((m) => m.type)).toEqual(["auth", "subscribe"]);
+    expect(ws.sent[0]).toEqual({ type: "auth", token: "t1" });
+    ws.receive({ type: "hello", server_time: ts(0), heartbeat_ms: 10_000, auth: "required" });
+    ws.receive({ type: "signed_in", username: "dana", expires_at: ts(300) });
+    ws.receive({ type: "snapshot", id: 1, server_time: ts(0), truncated: false, assets: [asset("a")] });
+    token = "t2";
+    const beat = async (ms: number) => {
+      for (let t = 0; t < ms; t += 10_000) {
+        await vi.advanceTimersByTimeAsync(Math.min(10_000, ms - t));
+        ws.receive({ type: "heartbeat", server_time: new Date(Date.now()).toISOString() });
+      }
+    };
+    await beat(239_000);
+    expect(ws.sent.filter((m) => m.type === "auth")).toHaveLength(1);
+    await beat(2_000);
+    expect(ws.sent.filter((m) => m.type === "auth").at(-1)).toEqual({ type: "auth", token: "t2" });
+    ws.close(4401);
+    expect(f.getState().error).toBe("Sign in to see live positions");
+    await vi.advanceTimersByTimeAsync(0);
+    expect((fetchImpl.mock.calls.at(-1) as unknown as [string, RequestInit])[1].headers).toMatchObject({ authorization: "Bearer t2" });
+    f.stop();
+  });
+
+  it("reconnects at once when the user signs in after the feed turned them away", async () => {
+    let token: string | null = null;
+    const { f } = feed({ token: async () => token });
+    f.start();
+    f.setView(SWISS);
+    latestSocket().open();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(latestSocket().sent.map((m) => m.type)).toEqual(["subscribe"]);
+    latestSocket().close(4401);
+    const before = FakeSocket.all.length;
+    token = "t1";
+    f.renewSignIn();
+    expect(FakeSocket.all.length).toBe(before + 1);
+    latestSocket().open();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(latestSocket().sent.map((m) => m.type)).toEqual(["auth", "subscribe"]);
+    f.stop();
   });
 });
