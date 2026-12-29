@@ -67,3 +67,16 @@ the release's own pods; the workers (writer, position cache, alert engine, relay
 sink, bridge, MirrorMaker 2) take none. Outbound traffic is not limited, because the
 stores may be outside the cluster. The kind demo checks that a pod outside the
 release can't reach the database and one of the release's pods can.
+
+## Update, 2026-12-29: egress
+
+Outbound traffic is limited too (`networkPolicy.egress.enabled`, on by default):
+every pod of the release reaches only the release's own pods, the cluster DNS
+(`kube-dns` in `kube-system`), and what `networkPolicy.egress.to` lists. In
+development everything is inside the release, so the list is empty. The prod
+overlay lists the VPC range for MSK, ElastiCache and the databases, the `data`
+namespace (schema registry, ClickHouse, EMQX), the OpenTelemetry Collector, Vault,
+and HTTPS outside private ranges for the OIDC issuer. Anything else a deployment
+adds (OpenSky live, other regions' brokers for MirrorMaker 2, a paging webhook)
+goes in that list. The kind demo checks that a pod of the release can no longer
+reach a server outside it, while a pod outside the release can.

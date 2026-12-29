@@ -33,18 +33,34 @@ ok "helm install: $(kubectl get deploy -l app.kubernetes.io/instance="$RELEASE" 
 # Network policies: a pod outside the release can't reach the database; one of the
 # release's pods can. (The gateway, query API and map answering here shows the
 # public services stay reachable.)
-tcp_probe() { # name labels -> exit code of a TCP connect to the database from a new pod
+tcp_probe() { # name labels [host port] -> exit code of a TCP connect (default: the database) from a new pod
   kubectl run "$1" --image="majid-services:$TAG" --image-pull-policy=IfNotPresent --restart=Never --rm -i --quiet \
     ${2:+--labels="$2"} --command -- node -e "
-      const s = require('net').connect(5432, '$RELEASE-timescaledb');
-      s.setTimeout(4000, () => process.exit(2));
-      s.on('connect', () => process.exit(0));
-      s.on('error', () => process.exit(1));" >/dev/null 2>&1
+      // Wait before connecting: the CNI's policy controller has to learn a new pod
+      // first, and until it does a brand-new pod's outbound traffic isn't checked.
+      setTimeout(() => {
+        const s = require('net').connect(${4:-5432}, '${3:-$RELEASE-timescaledb}');
+        s.setTimeout(4000, () => process.exit(2));
+        s.on('connect', () => process.exit(0));
+        s.on('error', () => process.exit(1));
+      }, 5000);" >/dev/null 2>&1
 }
 network_policy_check() {
+  local insider="app.kubernetes.io/instance=$RELEASE,app.kubernetes.io/name=np-probe"
   if tcp_probe np-outsider ""; then fail "a pod outside the release reached the database (network policies not enforced?)"; fi
-  tcp_probe np-insider "app.kubernetes.io/instance=$RELEASE,app.kubernetes.io/name=np-probe" || fail "a pod of the release could not reach the database"
+  tcp_probe np-insider "$insider" || fail "a pod of the release could not reach the database"
   ok "network policies: only the release's own pods reach the database"
+
+  # Egress: a server outside the release, which an outside pod reaches and the
+  # release's pods don't (they reach only the release, DNS and listed hosts).
+  kubectl run np-target --image="majid-services:$TAG" --image-pull-policy=IfNotPresent --restart=Never --port=8099 \
+    --command -- node -e "require('net').createServer((c) => c.end()).listen(8099)" >/dev/null
+  kubectl expose pod np-target --port=8099 >/dev/null
+  kubectl wait --for=condition=Ready pod/np-target --timeout=60s >/dev/null || fail "the egress target did not start"
+  tcp_probe np-outside-out "" np-target 8099 || fail "a pod outside the release could not reach the egress target"
+  if tcp_probe np-inside-out "$insider" np-target 8099; then fail "a pod of the release reached a server outside the release (egress not limited)"; fi
+  kubectl delete pod/np-target service/np-target --wait=false >/dev/null
+  ok "network policies: the release's pods reach nothing outside it but DNS"
 }
 
 kubectl port-forward "svc/$RELEASE-ingest-gateway" 18080:8080 >/dev/null 2>&1 &

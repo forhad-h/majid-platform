@@ -30,6 +30,23 @@ networkPolicy:
   # The EMQX cluster in the data namespace calls the MQTT bridge's sign-in port.
   mqttAuthFrom:
     - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: data } }
+  # Outbound: the release's own pods and DNS, plus these.
+  egress:
+    to:
+      # MSK, ElastiCache and the databases inside the VPC (Terraform's vpc_cidr).
+      - to: [{ ipBlock: { cidr: 10.40.0.0/16 } }]
+        ports: [{ port: 9094 }, { port: 9092 }, { port: 6379 }, { port: 5432 }, { port: 8123 }, { port: 8081 }, { port: 1883 }]
+      # The schema registry, ClickHouse and EMQX in the data namespace.
+      - to: [{ namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: data } } }]
+      # The OpenTelemetry Collector.
+      - to: [{ namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: observability } } }]
+        ports: [{ port: 4318 }]
+      # Vault, for the agent that injects the secrets.
+      - to: [{ namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: vault } } }]
+        ports: [{ port: 8200 }]
+      # The OIDC issuer on HTTPS outside the cluster.
+      - to: [{ ipBlock: { cidr: 0.0.0.0/0, except: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16] } }]
+        ports: [{ port: 443 }]
 
 otel:
   endpoint: http://otel-collector.observability.svc:4318

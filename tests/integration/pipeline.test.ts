@@ -97,15 +97,20 @@ afterAll(async () => {
   }
 });
 
+// Fixes from an hour ago, whole minutes: raw telemetry is kept 7 days (plan 08),
+// so a fixed date would be dropped by the retention job once it is a week old.
+const T0 = Math.floor(Date.now() / 60_000) * 60_000 - 3_600_000;
+const at = (ms: number) => new Date(T0 + ms).toISOString();
+
 describe("ingestion pipeline", () => {
   it("gateway -> Kafka -> writer stores assets and telemetry with H3 cells", async () => {
     const gateway = buildGateway({ producer, idempotency: new MemoryIdempotencyStore(60_000) });
     const base = { source: SRC, asset_type: "vehicle" as const };
     const payload = {
       events: [
-        { ...base, external_id: "truck-1", callsign: "T1", ts: "2026-12-18T10:00:00Z", lat: 23.8103, lon: 90.4125, speed_mps: 10 },
-        { ...base, external_id: "truck-1", callsign: "T1", ts: "2026-12-18T10:00:10Z", lat: 23.8110, lon: 90.4130, speed_mps: 11 },
-        { ...base, external_id: "truck-2", ts: "2026-12-18T10:00:00Z", lat: 22.3569, lon: 91.7832, battery_pct: 88 },
+        { ...base, external_id: "truck-1", callsign: "T1", ts: at(0), lat: 23.8103, lon: 90.4125, speed_mps: 10 },
+        { ...base, external_id: "truck-1", callsign: "T1", ts: at(10_000), lat: 23.8110, lon: 90.4130, speed_mps: 11 },
+        { ...base, external_id: "truck-2", ts: at(0), lat: 22.3569, lon: 91.7832, battery_pct: 88 },
       ],
     };
     const res = await gateway.inject({
@@ -158,7 +163,7 @@ describe("ingestion pipeline", () => {
         source: `${SRC}-pb`,
         external_id: "van-9",
         asset_type: "vehicle",
-        ts: "2026-12-18T10:05:00.250Z",
+        ts: at(300_250),
         lat: 23.75,
         lon: 90.39,
         heading_deg: 45,
@@ -177,7 +182,7 @@ describe("ingestion pipeline", () => {
       (r) => r !== undefined,
     );
     expect(row).toMatchObject({ lat: 23.75, heading_deg: 45 });
-    expect(row!.ts.toISOString()).toBe("2026-12-18T10:05:00.250Z");
+    expect(row!.ts.toISOString()).toBe(at(300_250));
   });
 
   it("matches the database's own H3 function where the h3 extension is available", async () => {
@@ -207,7 +212,7 @@ describe("ingestion pipeline", () => {
       external_id: "truck-1",
       asset_type: "vehicle",
       callsign: "T1-NEW",
-      ts: "2026-12-18T10:00:00Z",
+      ts: at(0),
       lat: 23.8103,
       lon: 90.4125,
     };
