@@ -36,10 +36,14 @@ ok "helm install: $(kubectl get deploy -l app.kubernetes.io/instance="$RELEASE" 
 tcp_probe() { # name labels [host port] -> exit code of a TCP connect (default: the database) from a new pod
   kubectl run "$1" --image="majid-services:$TAG" --image-pull-policy=IfNotPresent --restart=Never --rm -i --quiet \
     ${2:+--labels="$2"} --command -- node -e "
-      const s = require('net').connect(${4:-5432}, '${3:-$RELEASE-timescaledb}');
-      s.setTimeout(4000, () => process.exit(2));
-      s.on('connect', () => process.exit(0));
-      s.on('error', () => process.exit(1));" >/dev/null 2>&1
+      // Wait before connecting: the CNI's policy controller has to learn a new pod
+      // first, and until it does a brand-new pod's outbound traffic isn't checked.
+      setTimeout(() => {
+        const s = require('net').connect(${4:-5432}, '${3:-$RELEASE-timescaledb}');
+        s.setTimeout(4000, () => process.exit(2));
+        s.on('connect', () => process.exit(0));
+        s.on('error', () => process.exit(1));
+      }, 5000);" >/dev/null 2>&1
 }
 network_policy_check() {
   local insider="app.kubernetes.io/instance=$RELEASE,app.kubernetes.io/name=np-probe"
