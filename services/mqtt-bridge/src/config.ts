@@ -15,6 +15,12 @@ export interface BridgeConfig {
   authPort: number;
   /** `name:password:role,...`: the services that may log in with a password. */
   serviceUsers: string;
+  /** EMQX's REST API, to disconnect revoked devices; empty turns that off. */
+  adminUrl: string;
+  adminKey: string;
+  adminSecret: string;
+  /** How often to look for revoked devices (ms). */
+  revokeCheckMs: number;
 }
 
 /** Development logins; set MQTT_SERVICE_USERS, MQTT_USERNAME and MQTT_PASSWORD elsewhere. */
@@ -24,7 +30,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): BridgeConfig {
   // The development logins are public (they are in this repository), so a
   // production image refuses to start on them.
   if (env.NODE_ENV === "production") {
-    for (const name of ["MQTT_SERVICE_USERS", "MQTT_PASSWORD"]) {
+    const names = ["MQTT_SERVICE_USERS", "MQTT_PASSWORD"];
+    if (env.MQTT_ADMIN_URL) names.push("MQTT_ADMIN_KEY", "MQTT_ADMIN_SECRET");
+    for (const name of names) {
       if (!env[name]) throw new Error(`${name} must be set in production (the development logins are public)`);
     }
   }
@@ -44,5 +52,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): BridgeConfig {
     password: env.MQTT_PASSWORD ?? "majid-bridge-dev",
     authPort: int("MQTT_AUTH_PORT", 8096, 0),
     serviceUsers: env.MQTT_SERVICE_USERS ?? DEV_SERVICE_USERS,
+    // The dev broker's API key is in infra/emqx/dev-api-keys.txt.
+    adminUrl: env.MQTT_ADMIN_URL ?? (env.NODE_ENV === "production" ? "" : "http://localhost:18083"),
+    adminKey: env.MQTT_ADMIN_KEY ?? "majid-bridge-admin",
+    adminSecret: env.MQTT_ADMIN_SECRET ?? "majid-bridge-admin-dev",
+    revokeCheckMs: int("MQTT_REVOKE_CHECK_MS", 5000, 500),
   };
 }

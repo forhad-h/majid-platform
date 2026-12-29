@@ -108,6 +108,9 @@ services:
       EMQX_MQTT__MAX_MQUEUE_LEN: "20000"
       EMQX_FORCE_SHUTDOWN__MAX_HEAP_SIZE: 256MB
       EMQX_DASHBOARD__DEFAULT_PASSWORD: majid-dev
+      # An API key for the bridge to disconnect revoked devices (dev only; the
+      # file is in this repository).
+      EMQX_API_KEY__BOOTSTRAP_FILE: /opt/emqx/etc/majid/dev-api-keys.txt
       EMQX_MQTT__PEER_CERT_AS_USERNAME: cn
       EMQX_LISTENERS__SSL__DEFAULT__SSL_OPTIONS__CACERTFILE: /certs/device-ca.crt
       EMQX_LISTENERS__SSL__DEFAULT__SSL_OPTIONS__CERTFILE: /certs/gateway.crt
@@ -129,6 +132,7 @@ services:
     volumes:
       # make up creates the dev PKI first (scripts/dev-pki.sh init).
       - ../../.tmp/pki:/certs:ro
+      - ../emqx/dev-api-keys.txt:/opt/emqx/etc/majid/dev-api-keys.txt:ro
     ports:
       - "${MAJID_MQTT_PORT:-1883}:1883"
       - "${MAJID_MQTTS_PORT:-8883}:8883"

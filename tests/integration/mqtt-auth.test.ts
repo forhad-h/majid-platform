@@ -7,6 +7,8 @@ import { readFileSync } from "node:fs";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { MqttClient } from "mqtt";
 import { PgDeviceRegistry } from "@majid/devices";
+import { listAudit } from "@majid/db";
+import { EmqxAdmin, RevocationWatch } from "../../services/mqtt-bridge/src/revocation.ts";
 import { MQTTS_URL, MQTT_URL, connectOnce, connectRetrying, startTestAuth, type TestAuth } from "./mqtt-auth-helper.ts";
 
 const run = Date.now().toString(36);
@@ -72,6 +74,32 @@ describe("MQTT device sign-in", () => {
     expect(await connectOnce(MQTT_URL, { clientId: `bad-${run}`, protocolVersion: 5, username: "majid-bridge", password: "nope" })).toBe(135);
     // A device's name is no login without its certificate.
     expect(await connectOnce(MQTT_URL, { clientId: `name-${run}`, protocolVersion: 5, username: ok })).toBe(135);
+  });
+
+  it("disconnects a device revoked while connected, and logs it", async () => {
+    const id = `it-mq-${run}-kick`;
+    execFileSync("scripts/dev-pki.sh", ["device", id]);
+    const registry = new PgDeviceRegistry(signIn.pool, 0);
+    await registry.upsert({ device_id: id, source: "fleet-mqtt", external_id: id, asset_type: "vehicle", cert_fingerprint: null, rate_limit_rps: null });
+    const van = await connectRetrying(MQTTS_URL, { ...tls(id), reconnectPeriod: 0 });
+    const closed = new Promise<void>((resolve) => van.once("close", () => resolve()));
+    const watch = new RevocationWatch({
+      devices: registry,
+      broker: new EmqxAdmin(process.env.MQTT_ADMIN_URL ?? "http://localhost:18083", "majid-bridge-admin", "majid-bridge-admin-dev"),
+      pool: signIn.pool,
+      lookBackMs: 60_000,
+    });
+    await watch.check(); // still active: nothing to do
+    expect(van.connected).toBe(true);
+    await registry.setStatus(id, "revoked");
+    await watch.check();
+    await closed;
+    expect(watch.stats).toMatchObject({ disconnected: 1, errors: 0 });
+    const [row] = (await listAudit(signIn.pool, { resourceType: "device", resourceId: id })).filter((r) => r.action === "device.disconnected");
+    expect(row).toMatchObject({ actor: "service:mqtt-bridge", details: { status: "revoked", clients: [`${id}-c`] } });
+    // And it can't come back.
+    expect(await connectOnce(MQTTS_URL, tls(id))).toBe(135);
+    await van.endAsync(true);
   });
 
   it("counts what it decided", () => {
