@@ -1,5 +1,6 @@
 /** Geofences and alerts on the map (plan 09): the API client, the layers and the draw tool's geometry. */
 import { PathLayer, PolygonLayer, ScatterplotLayer } from "@deck.gl/layers";
+import { normalizeLon, unwrapPolygon } from "bayt-al-hikma/geo";
 
 export interface Geofence {
   id: string;
@@ -64,7 +65,9 @@ export async function createGeofence(base: string, name: string, ring: [number, 
 export function ringFromClicks(points: readonly [number, number][]): [number, number][] | null {
   const distinct = points.filter((p, i) => i === 0 || p[0] !== points[i - 1]![0] || p[1] !== points[i - 1]![1]);
   if (distinct.length < 3) return null;
-  const ring = distinct.map((p) => [round6(p[0]), round6(p[1])] as [number, number]);
+  // The map reports longitudes past ±180 on its world copies: fold them back, so a
+  // fence drawn across the antimeridian is sent the short way round (179° to -179°).
+  const ring = distinct.map((p) => [round6(normalizeLon(p[0])), round6(p[1])] as [number, number]);
   ring.push([...ring[0]!]);
   return ring;
 }
@@ -83,7 +86,8 @@ export function geofenceLayers(geofences: readonly Geofence[], draft: readonly [
     new PolygonLayer<Geofence>({
       id: "geofences",
       data: geofences.filter((g) => g.active),
-      getPolygon: (g) => g.polygon.coordinates,
+      // A fence across the antimeridian is drawn in 0..360, so it doesn't span the world.
+      getPolygon: (g) => unwrapPolygon(g.polygon).coordinates,
       getFillColor: [124, 58, 237, 40],
       getLineColor: [124, 58, 237, 220],
       lineWidthUnits: "pixels",

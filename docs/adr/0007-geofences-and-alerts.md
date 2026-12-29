@@ -71,3 +71,17 @@ across a restart is caught. Assets not seen for 7 days are forgotten at start.
 `ALERT_KEEP_STATE=false` goes back to memory only.
 - Large polygons coarsen their covering (up to 10,000 cells), which keeps the index
   small; the exact test keeps results right.
+
+## Update, 2026-12-29: geofences across the antimeridian
+
+A geofence may now cross the antimeridian. Its polygon is stored in -180..180 with
+each edge read the short way round (179° to -179° is 2° wide, not 358°), as H3's
+`polygonToCells` reads it. bayt-al-hikma 0.17.0 makes the shared check agree:
+point-in-polygon and coverings work in 0..360 for such a polygon
+(`polygonCrossesAntimeridian`, `unwrapPolygon`, `normalizePolygon`). The API takes
+the polygon in -180..180 and stores it as given. The map folds the longitudes it
+reports on its world copies back into -180..180 when drawing, and draws a crossing
+fence in 0..360 so it doesn't span the world. The PostGIS column keeps the
+coordinates as given; nothing queries it spatially (the alert engine works from the
+H3 covering), so its planar reading doesn't matter. Tests: a ship entering from the
+west at -179.5° and leaving east of 179° raises one enter and one exit alert.

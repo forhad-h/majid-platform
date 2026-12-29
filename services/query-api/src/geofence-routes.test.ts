@@ -80,7 +80,6 @@ describe("geofence routes", () => {
     ["no name", { polygon }, "name"],
     ["an open ring", { name: "x", polygon: { type: "Polygon", coordinates: [[[0, 0], [1, 0], [1, 1], [0, 1]]] } }, "ring"],
     ["a point", { name: "x", polygon: { type: "Point", coordinates: [0, 0] } }, "polygon"],
-    ["a fence across the antimeridian", { name: "x", polygon: { type: "Polygon", coordinates: [[[179, 0], [-179, 0], [-179, 1], [179, 1], [179, 0]]] } }, "antimeridian"],
     ["an unknown field", { name: "x", polygon, colour: "red" }, "colour"],
     ["an unknown rule", { name: "x", polygon, rules: { linger: true } }, "rules"],
   ])("rejects %s", async (_n, payload, detail) => {
@@ -102,5 +101,16 @@ describe("geofence routes", () => {
   it("answers 503 without a geofence store", async () => {
     const app = buildQueryApi({ store: { latest: async () => [], near: async () => [], ping: async () => {} } });
     expect((await app.inject({ url: "/v1/geofences" })).statusCode).toBe(503);
+  });
+
+  it("takes a fence across the antimeridian and stores it in -180..180", async () => {
+    const { app, geofences } = setup();
+    const res = await app.inject({
+      method: "POST",
+      url: "/v1/geofences",
+      payload: { name: "Date line", polygon: { type: "Polygon", coordinates: [[[179, 0], [-179, 0], [-179, 1], [179, 1], [179, 0]]] } },
+    });
+    expect(res.statusCode).toBe(201);
+    expect(geofences.rows[0]!.polygon.coordinates[0]).toEqual([[179, 0], [-179, 0], [-179, 1], [179, 1], [179, 0]]);
   });
 });

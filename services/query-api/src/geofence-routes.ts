@@ -2,6 +2,7 @@ import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import type { FastifyRequest } from "fastify";
 import type { ChangeActor, GeofenceStore } from "@majid/geofences";
+import { normalizePolygon } from "bayt-al-hikma/geo";
 import { parsePolygon } from "./areas.ts";
 
 const MAX_ALERTS = 500;
@@ -53,9 +54,9 @@ export function registerGeofenceRoutes(app: FastifyInstance, store: GeofenceStor
   function polygonOf(input: unknown) {
     const p = parsePolygon(input);
     if (!p.ok) return { error: `polygon: ${p.error}` };
-    // Stored as a PostGIS polygon in -180..180; a fence across the dateline would wrap the globe.
-    if (p.area.crossesAntimeridian) return { error: "polygon: geofences may not cross the antimeridian yet" };
-    return { polygon: { type: "Polygon" as const, coordinates: p.area.rings } };
+    // Stored in -180..180. A fence across the antimeridian keeps its edges the short
+    // way round (179° to -179°), as H3 and bayt-al-hikma's geofence check read it.
+    return { polygon: normalizePolygon({ type: "Polygon", coordinates: p.area.rings }) };
   }
 
   app.get("/v1/geofences", async (_req, reply) => {
