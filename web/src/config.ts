@@ -1,4 +1,26 @@
-/** Map settings, from VITE_* variables in the repo's root .env. */
+/**
+ * Map settings, from VITE_* variables in the repo's root .env at build time, and
+ * for sign-in also from /config.js at start (window.__MAJID_CONFIG__), which the
+ * map image's nginx writes from its environment. A runtime value wins.
+ */
+
+interface RuntimeConfig {
+  oidcIssuer?: string;
+  oidcClientId?: string;
+}
+declare global {
+  interface Window {
+    __MAJID_CONFIG__?: RuntimeConfig;
+  }
+}
+
+/** Values from /config.js, ignoring empty ones (an unset variable in the image). */
+export function runtimeValue(runtime: RuntimeConfig | undefined, key: keyof RuntimeConfig): string | undefined {
+  const v = runtime?.[key];
+  return typeof v === "string" && v.trim() !== "" ? v.trim() : undefined;
+}
+
+const runtime = typeof window === "undefined" ? undefined : window.__MAJID_CONFIG__;
 
 const num = (v: string | undefined, fallback: number) => {
   const n = Number(v);
@@ -25,8 +47,8 @@ export const config = {
    * QUERY_API_AUTH=off or optional). With one, drawing needs a signed-in
    * dispatcher, and the query API records who drew what.
    */
-  oidcIssuer: import.meta.env.VITE_OIDC_ISSUER || null,
-  oidcClientId: import.meta.env.VITE_OIDC_CLIENT_ID || "majid-web",
+  oidcIssuer: runtimeValue(runtime, "oidcIssuer") ?? (import.meta.env.VITE_OIDC_ISSUER || null),
+  oidcClientId: runtimeValue(runtime, "oidcClientId") ?? (import.meta.env.VITE_OIDC_CLIENT_ID || "majid-web"),
   /** Initial view: the default OpenSky box in .env (Switzerland). */
   initialView: {
     longitude: num(import.meta.env.VITE_INITIAL_LON, 8.2),

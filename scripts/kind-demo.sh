@@ -27,6 +27,7 @@ ok "images loaded"
 
 helm upgrade --install "$RELEASE" deploy/helm/majid \
   --set image.tag="$TAG" --set webImage.tag="$TAG" \
+  --set web.oidc.issuer=https://sso.example.test/realms/majid \
   --wait --wait-for-jobs --timeout 15m || fail "helm install did not become ready"
 ok "helm install: $(kubectl get deploy -l app.kubernetes.io/instance="$RELEASE" --no-headers | wc -l) deployments ready"
 
@@ -84,6 +85,8 @@ for _ in $(seq 1 30); do
     curl -fsS -o /dev/null localhost:18088/ || fail "the map did not answer"
     curl -fsS "localhost:18088/api/v1/assets/latest?bbox=8.5,47.3,8.6,47.4" | grep -q kind-demo || fail "the map's /api proxy did not reach the query API"
     ok "map served, its /api reaches the query API"
+    curl -fsS localhost:18088/config.js | grep -q '"https://sso.example.test/realms/majid"' || fail "the map's /config.js does not carry the sign-in issuer set at install"
+    ok "map reads its sign-in issuer at start (/config.js from the chart's web.oidc.issuer)"
     network_policy_check
     exit 0
   fi
