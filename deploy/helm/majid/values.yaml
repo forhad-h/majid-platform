@@ -44,6 +44,20 @@ networkPolicy:
   # EMQX outside the release (external.mqttUrl), for example
   #   - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: data } }
   mqttAuthFrom: []
+  egress:
+    # Outbound traffic: only the release's own pods, DNS, and `to`.
+    enabled: true
+    dnsNamespace: kube-system
+    dnsPodLabels: { k8s-app: kube-dns }
+    # Extra egress rules (NetworkPolicyEgressRule), for what lives outside the
+    # release, for example
+    #   - to: [{ ipBlock: { cidr: 10.0.0.0/16 } }]                       # stores in the VPC
+    #     ports: [{ port: 5432 }, { port: 9092 }, { port: 6379 }, { port: 8123 }]
+    #   - to: [{ namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: observability } } }]
+    #     ports: [{ port: 4318 }]                                         # OTLP collector
+    #   - to: [{ ipBlock: { cidr: 0.0.0.0/0, except: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16] } }]
+    #     ports: [{ port: 443 }]                                          # OIDC issuer, OpenSky
+    to: []
 
 # Multi-region, active-active (plan 16). Leave `name` empty for one region. With
 # a name, this release is one region: its writer, position cache and analytics sink
