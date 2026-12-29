@@ -46,6 +46,12 @@ services:
       - --schema-registry-addr=internal://0.0.0.0:8081,external://0.0.0.0:18181
       - --set
       - redpanda.auto_create_topics_enabled=false
+      # dev-container mode acknowledges writes before they reach disk (write
+      # caching), so a killed broker drops what it had just acknowledged. Regions
+      # are killed on purpose here: acknowledge only what is on disk, as a
+      # production broker does.
+      - --set
+      - redpanda.write_caching_default=false
     ports: ["19192:19192", "18181:18181"]
     volumes: [region-a:/var/lib/redpanda/data]
     networks: [region-a, wan]
@@ -64,6 +70,12 @@ services:
       - --schema-registry-addr=internal://0.0.0.0:8081,external://0.0.0.0:18281
       - --set
       - redpanda.auto_create_topics_enabled=false
+      # dev-container mode acknowledges writes before they reach disk (write
+      # caching), so a killed broker drops what it had just acknowledged. Regions
+      # are killed on purpose here: acknowledge only what is on disk, as a
+      # production broker does.
+      - --set
+      - redpanda.write_caching_default=false
     ports: ["19292:19292", "18281:18281"]
     volumes: [region-b:/var/lib/redpanda/data]
     networks: [region-b, wan]
@@ -82,6 +94,12 @@ services:
       - --schema-registry-addr=internal://0.0.0.0:8081,external://0.0.0.0:18381
       - --set
       - redpanda.auto_create_topics_enabled=false
+      # dev-container mode acknowledges writes before they reach disk (write
+      # caching), so a killed broker drops what it had just acknowledged. Regions
+      # are killed on purpose here: acknowledge only what is on disk, as a
+      # production broker does.
+      - --set
+      - redpanda.write_caching_default=false
     ports: ["19392:19392", "18381:18381"]
     volumes: [region-c:/var/lib/redpanda/data]
     networks: [region-c, wan]
