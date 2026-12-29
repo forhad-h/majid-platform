@@ -40,4 +40,14 @@ export async function authHeaders(): Promise<Record<string, string>> {
   }
 }
 
+/** The access token for the live feed, renewed when under two minutes are left; null when signed out. */
+export async function accessToken(): Promise<string | null> {
+  if (!auth || auth.state.status !== "signed-in") return null;
+  try {
+    return await auth.getAccessToken(120);
+  } catch {
+    return null;
+  }
+}
+
 export const currentPath = () => `${window.location.pathname}${window.location.search}`;

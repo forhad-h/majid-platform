@@ -64,8 +64,9 @@ export async function fetchLatest(
   p: LatestParams,
   signal?: AbortSignal,
   fetchImpl: typeof fetch = fetch,
+  headers: Record<string, string> = {},
 ): Promise<LatestResponse> {
-  const res = await fetchImpl(latestUrl(base, p), { signal: signal ?? null, headers: { accept: "application/json" } });
+  const res = await fetchImpl(latestUrl(base, p), { signal: signal ?? null, headers: { accept: "application/json", ...headers } });
   if (!res.ok) {
     let detail = `HTTP ${res.status}`;
     try {
