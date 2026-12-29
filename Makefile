@@ -103,6 +103,11 @@ chaos-kind: ## Chaos Mesh experiments on the kind cluster from make kind-demo (r
 regions-down: ## Stop the three regions and delete their data
 	$(COMPOSE_REGIONS) down -v
 
+.PHONY: auth-up
+auth-up: ## Start a dev Keycloak (:8180) for sign-in on the map and the query API (see OIDC_* in .env.example)
+	$(COMPOSE) up -d --wait keycloak
+	@echo "Keycloak: http://localhost:8180 (admin / admin); realm majid, users dana / omar / vera, password majid-demo"
+
 .PHONY: obs-up
 obs-up: ## Start the shared Collector + OpenObserve (UI :5080) and forward TimescaleDB, Redis and Redpanda logs to it
 	$(COMPOSE_OBS) up -d openobserve otel-collector

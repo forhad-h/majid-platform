@@ -35,20 +35,25 @@ const json = async <T>(res: Response): Promise<T> => {
 
 const url = (base: string, path: string) => `${base.replace(/\/$/, "")}${path}`;
 
-export async function fetchGeofences(base: string, signal?: AbortSignal): Promise<Geofence[]> {
-  return (await json<{ geofences: Geofence[] }>(await fetch(url(base, "/v1/geofences"), { signal: signal ?? null }))).geofences;
+/** Request headers, such as the signed-in user's `Authorization`. */
+export type Headers = Record<string, string>;
+
+export async function fetchGeofences(base: string, signal?: AbortSignal, headers: Headers = {}): Promise<Geofence[]> {
+  return (await json<{ geofences: Geofence[] }>(await fetch(url(base, "/v1/geofences"), { signal: signal ?? null, headers }))).geofences;
 }
 
-export async function fetchAlerts(base: string, limit: number, signal?: AbortSignal): Promise<Alert[]> {
-  return (await json<{ alerts: Alert[] }>(await fetch(url(base, `/v1/alerts?limit=${limit}`), { signal: signal ?? null }))).alerts;
+export async function fetchAlerts(base: string, limit: number, signal?: AbortSignal, headers: Headers = {}): Promise<Alert[]> {
+  return (await json<{ alerts: Alert[] }>(await fetch(url(base, `/v1/alerts?limit=${limit}`), { signal: signal ?? null, headers }))).alerts;
 }
 
-export async function createGeofence(base: string, name: string, ring: [number, number][]): Promise<Geofence> {
+export async function createGeofence(base: string, name: string, ring: [number, number][], headers: Headers = {}): Promise<Geofence> {
   const res = await fetch(url(base, "/v1/geofences"), {
     method: "POST",
-    headers: { "content-type": "application/json" },
+    headers: { "content-type": "application/json", ...headers },
     body: JSON.stringify({ name, polygon: { type: "Polygon", coordinates: [ring] } }),
   });
+  if (res.status === 401) throw new Error("Sign in again to save geofences");
+  if (res.status === 403) throw new Error("Your account may not change geofences (needs the dispatcher role)");
   return json<Geofence>(res);
 }
 

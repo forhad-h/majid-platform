@@ -5,13 +5,34 @@
  * Zurich). Draws a square around the middle of the view with the draw tool, saves
  * it, then waits for "entered <that geofence>" in the alerts panel. Removes the
  * geofence afterwards. Writes a screenshot to E2E_OUT (default .tmp/e2e).
+ *
+ * With SIGN_IN_USER and SIGN_IN_PASSWORD (a demo account of the dev Keycloak,
+ * `make auth-up`), it first signs in through the map's Sign in button and the
+ * provider's login page, as a dispatcher would, and then checks that the audit
+ * log names that user, verified, as the geofence's creator. The query API should
+ * then run with QUERY_API_AUTH=writes, and the map with VITE_OIDC_ISSUER.
  */
 import { mkdir } from "node:fs/promises";
 import { chromium } from "playwright";
+import { createPool, listAudit } from "@majid/db";
 
 const api = process.env.QUERY_API_URL ?? "http://localhost:8090";
 const mapUrl = process.env.MAP_URL ?? "http://localhost:5173/";
 const out = process.env.E2E_OUT ?? ".tmp/e2e";
+const signInUser = process.env.SIGN_IN_USER;
+const signInPassword = process.env.SIGN_IN_PASSWORD;
+const issuer = process.env.OIDC_ISSUER ?? "http://localhost:8180/realms/majid";
+
+/** A token for cleaning up, from the dev realm's password-grant client (development only). */
+async function devToken(): Promise<Record<string, string>> {
+  if (!signInUser || !signInPassword) return {};
+  const res = await fetch(`${issuer}/protocol/openid-connect/token`, {
+    method: "POST",
+    body: new URLSearchParams({ grant_type: "password", client_id: "majid-dev-cli", username: signInUser, password: signInPassword }),
+  });
+  if (!res.ok) throw new Error(`dev token: ${res.status}`);
+  return { authorization: `Bearer ${((await res.json()) as { access_token: string }).access_token}` };
+}
 await mkdir(out, { recursive: true });
 
 const before = new Set(((await (await fetch(`${api}/v1/geofences`)).json()) as { geofences: { id: string }[] }).geofences.map((g) => g.id));
@@ -20,6 +41,16 @@ let createdId: string | null = null;
 try {
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
   await page.goto(mapUrl);
+  if (signInUser && signInPassword) {
+    // Drawing needs a signed-in dispatcher: the map offers to sign in instead.
+    await page.click('[data-testid="sign-in-to-draw"]', { timeout: 45_000 });
+    await page.waitForSelector("#username", { timeout: 30_000 });
+    await page.fill("#username", signInUser);
+    await page.fill("#password", signInPassword);
+    await page.click("#kc-login");
+    await page.waitForSelector('[data-testid="session-name"]', { timeout: 30_000 });
+    console.log(`signed in on the map as ${await page.textContent('[data-testid="session-name"]')}`);
+  }
   await page.waitForSelector('[data-testid="draw-geofence"]', { timeout: 45_000 });
   // Let the map finish loading before clicking on it.
   await page.waitForFunction(() => (window.__majid?.count() ?? 0) > 0, null, { timeout: 45_000 });
@@ -46,7 +77,23 @@ try {
   console.log(`alert on the map: ${await line.jsonValue()}`);
   await page.waitForTimeout(500);
   await page.screenshot({ path: `${out}/geofence.png` });
+
+  if (signInUser) {
+    const pool = createPool(undefined, 1);
+    try {
+      const [created] = await listAudit(pool, { resourceType: "geofence", resourceId: mine.id });
+      if (created?.actor !== `user:${signInUser}` || created.details?.actor_verified !== true) {
+        throw new Error(`audit log has ${created?.actor ?? "nothing"} (verified: ${String(created?.details?.actor_verified)}) for the drawn geofence`);
+      }
+      console.log(`audit log: geofence.created by ${created.actor} (${String(created.details?.actor_name)}), verified`);
+    } finally {
+      await pool.end();
+    }
+  }
 } finally {
   await browser.close();
-  if (createdId) await fetch(`${api}/v1/geofences/${createdId}`, { method: "DELETE" });
+  if (createdId) {
+    const res = await fetch(`${api}/v1/geofences/${createdId}`, { method: "DELETE", headers: await devToken() });
+    if (!res.ok) console.error(`could not remove the drawn geofence: ${res.status}`);
+  }
 }
