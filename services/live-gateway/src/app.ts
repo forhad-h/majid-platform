@@ -1,6 +1,7 @@
 import Fastify, { type FastifyInstance, type FastifyServerOptions } from "fastify";
 import websocket from "@fastify/websocket";
 import type { PositionFix, SearchQuery } from "@majid/positions";
+import { SocketAuth, type SocketAuthMode, type TokenVerifier } from "bayt-al-hikma/auth";
 import type { LiveHub } from "./hub.ts";
 import { LiveSession } from "./session.ts";
 
@@ -14,8 +15,18 @@ export interface LiveGatewayOptions {
   maxLimit?: number;
   /** Browser origins allowed to connect. Empty allows any (the dev map goes through Vite's proxy). */
   allowedOrigins?: string[];
+  /** Sign-in on the feed (default off). See protocol.ts for the messages. */
+  auth?: LiveAuth;
   logger?: FastifyServerOptions["logger"];
   now?: () => Date;
+}
+
+export interface LiveAuth {
+  mode: SocketAuthMode;
+  verifier?: TokenVerifier;
+  /** A watcher needs one of these roles (default: any signed-in user). */
+  roles?: readonly string[];
+  signInWithinMs?: number;
 }
 
 /**
@@ -29,6 +40,8 @@ export async function buildLiveGateway(opts: LiveGatewayOptions): Promise<Fastif
   const heartbeatMs = opts.heartbeatMs ?? 10_000;
   const now = opts.now ?? (() => new Date());
   const origins = new Set(opts.allowedOrigins ?? []);
+  const authMode: SocketAuthMode = opts.auth?.mode ?? "off";
+  if (authMode !== "off" && !opts.auth?.verifier) throw new Error(`live feed sign-in (${authMode}) needs a token verifier`);
   const alive = new WeakMap<object, boolean>();
   const sockets = new Set<{ ping(): void; terminate(): void }>();
 
@@ -54,7 +67,18 @@ export async function buildLiveGateway(opts: LiveGatewayOptions): Promise<Fastif
       },
     },
     (socket, req) => {
+      const auth =
+        authMode === "off"
+          ? undefined
+          : new SocketAuth({
+              mode: authMode,
+              ...(opts.auth?.verifier ? { verifier: opts.auth.verifier } : {}),
+              ...(opts.auth?.roles ? { roles: opts.auth.roles } : {}),
+              ...(opts.auth?.signInWithinMs !== undefined ? { signInWithinMs: opts.auth.signInWithinMs } : {}),
+              close: (code, reason) => socket.close(code, reason),
+            });
       const session = new LiveSession({
+        ...(auth ? { auth } : {}),
         send: (msg) => {
           if (socket.readyState === socket.OPEN) socket.send(JSON.stringify(msg));
         },
@@ -73,10 +97,12 @@ export async function buildLiveGateway(opts: LiveGatewayOptions): Promise<Fastif
         session.onMessage(data.toString()).catch((err) => req.log.error({ err }, "live message failed"));
       });
       socket.on("close", () => {
+        auth?.stop();
         opts.hub.delete(session);
         sockets.delete(socket);
       });
-      socket.send(JSON.stringify({ type: "hello", server_time: now().toISOString(), flush_ms: flushMs, heartbeat_ms: heartbeatMs }));
+      socket.send(JSON.stringify({ type: "hello", server_time: now().toISOString(), flush_ms: flushMs, heartbeat_ms: heartbeatMs, auth: authMode }));
+      auth?.start();
     },
   );
 

@@ -78,7 +78,8 @@ jobs:
           nohup npm run dev:position-cache > .tmp/e2e/position-cache.log 2>&1 &
           # Sign-in on: every change needs a dispatcher's token from the dev Keycloak.
           QUERY_API_AUTH=writes OIDC_ISSUER=http://localhost:8180/realms/majid nohup npm run dev:query-api > .tmp/e2e/query-api.log 2>&1 &
-          nohup npm run dev:live-gateway > .tmp/e2e/live-gateway.log 2>&1 &
+          # The live feed takes the map's token when sent (optional with an issuer).
+          OIDC_ISSUER=http://localhost:8180/realms/majid nohup npm run dev:live-gateway > .tmp/e2e/live-gateway.log 2>&1 &
           nohup npm run dev:alert-engine > .tmp/e2e/alert-engine.log 2>&1 &
           VITE_OIDC_ISSUER=http://localhost:8180/realms/majid npm run build:web
           nohup npm run preview -w web -- --strictPort > .tmp/e2e/web.log 2>&1 &

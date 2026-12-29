@@ -42,7 +42,7 @@ const assetsShown = (p: Page) =>
 
 declare global {
   interface Window {
-    __majid?: { mode: () => string; has: (assetKey: string) => boolean; count: () => number };
+    __majid?: { mode: () => string; has: (assetKey: string) => boolean; count: () => number; liveUser?: () => string | null };
   }
 }
 

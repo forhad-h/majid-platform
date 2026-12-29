@@ -52,6 +52,9 @@ try {
     await page.click("#kc-login");
     await page.waitForSelector('[data-testid="session-name"]', { timeout: 30_000 });
     console.log(`signed in on the map as ${await page.textContent('[data-testid="session-name"]')}`);
+    // The map hands its token to the live feed too, which then knows who is watching.
+    await page.waitForFunction((u) => window.__majid?.liveUser?.() === u, signInUser, { timeout: 15_000 });
+    console.log(`live feed: signed in as ${signInUser}`);
   }
   await page.waitForSelector('[data-testid="draw-geofence"]', { timeout: 45_000 });
   // Let the map finish loading before clicking on it.

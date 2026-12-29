@@ -1,9 +1,11 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { createTestIssuer } from "bayt-al-hikma/auth/testing";
 import type { PositionFix, SearchQuery } from "@majid/positions";
 import { buildLiveGateway } from "./app.ts";
 import { LiveHub } from "./hub.ts";
 import type { ServerMessage } from "./protocol.ts";
 import { LiveSession } from "./session.ts";
+import { liveAuthFromEnv } from "./auth.ts";
 
 const fix = (key: string, lon: number, lat: number, ts = "2026-12-18T16:00:00.000Z", source = "opensky"): PositionFix => ({
   asset_key: key,
@@ -220,5 +222,95 @@ describe("live gateway over WebSocket", () => {
     expect((await app.inject({ url: "/readyz" })).statusCode).toBe(200);
     ping.mockRejectedValueOnce(new Error("down"));
     expect((await app.inject({ url: "/readyz" })).statusCode).toBe(503);
+  });
+
+  describe("sign-in on the feed", async () => {
+    const issuer = await createTestIssuer("http://oidc.test/realms/majid", "majid-api");
+    const open = async (mode: "optional" | "required", roles?: string[]) => {
+      const hub = new LiveHub();
+      app = await buildLiveGateway({
+        hub,
+        search: async () => [fix("o:a", 8, 47)],
+        ping: async () => {},
+        flushMs: 20,
+        now: () => NOW,
+        auth: { mode, verifier: issuer.verifier("majid-api"), signInWithinMs: 1000, ...(roles ? { roles } : {}) },
+      });
+      await app.ready();
+      const frames: ServerMessage[] = [];
+      let closed: { code: number; reason: string } | null = null;
+      const ws = await app.injectWS("/v1/live", {}, {
+        onInit: (w) => {
+          w.on("message", (d) => frames.push(JSON.parse(d.toString()) as ServerMessage));
+          w.on("close", (code, reason) => (closed = { code, reason: reason.toString() }));
+        },
+      });
+      const next = (pred: (m: ServerMessage) => boolean, ms = 2000) =>
+        new Promise<ServerMessage>((resolve, reject) => {
+          const until = Date.now() + ms;
+          const check = () => {
+            const m = frames.find(pred);
+            if (m) resolve(m);
+            else if (Date.now() > until) reject(new Error(`no frame; got ${JSON.stringify(frames)}`));
+            else setTimeout(check, 5);
+          };
+          check();
+        });
+      const waitClosed = async (ms = 2000) => {
+        const until = Date.now() + ms;
+        while (!closed && Date.now() < until) await new Promise((r) => setTimeout(r, 10));
+        return closed as { code: number; reason: string } | null;
+      };
+      return { ws, frames, next, waitClosed };
+    };
+
+    it("asks for sign-in, refuses a subscribe before it, and serves a signed-in watcher", async () => {
+      const { ws, next } = await open("required");
+      expect(await next((m) => m.type === "hello")).toMatchObject({ auth: "required" });
+      ws.send(subscribe(SWISS));
+      expect(await next((m) => m.type === "error")).toMatchObject({ error: "unauthorized" });
+      // The subscribe right behind the token waits for its check.
+      ws.send(JSON.stringify({ type: "auth", token: await issuer.token({ username: "vera", roles: ["viewer"] }) }));
+      ws.send(subscribe(SWISS));
+      expect(await next((m) => m.type === "signed_in")).toMatchObject({ username: "vera" });
+      expect(await next((m) => m.type === "snapshot")).toMatchObject({ assets: [{ asset_key: "o:a" }] });
+      ws.terminate();
+    });
+
+    it("closes a connection that doesn't sign in in time, or whose token expires", async () => {
+      const a = await open("required");
+      expect(await a.waitClosed()).toEqual({ code: 4401, reason: "sign in within 1 s" });
+      await app!.close();
+      const b = await open("required");
+      b.ws.send(JSON.stringify({ type: "auth", token: await issuer.token({ ttlSec: 1 }) }));
+      await b.next((m) => m.type === "signed_in");
+      expect(await b.waitClosed(3000)).toEqual({ code: 4401, reason: "token expired" });
+    });
+
+    it("refuses bad tokens and missing roles; optional lets anonymous watchers in", async () => {
+      const r = await open("required", ["dispatcher"]);
+      r.ws.send(JSON.stringify({ type: "auth", token: "nope" }));
+      expect(await r.next((m) => m.type === "error")).toMatchObject({ error: "unauthorized" });
+      r.ws.send(JSON.stringify({ type: "auth", token: await issuer.token({ roles: ["viewer"] }) }));
+      expect(await r.waitClosed()).toEqual({ code: 4403, reason: "needs one of the roles dispatcher" });
+      await app!.close();
+      const o = await open("optional");
+      expect(await o.next((m) => m.type === "hello")).toMatchObject({ auth: "optional" });
+      o.ws.send(subscribe(SWISS));
+      expect(await o.next((m) => m.type === "snapshot")).toMatchObject({ assets: [{ asset_key: "o:a" }] });
+      o.ws.terminate();
+    });
+  });
+});
+
+describe("liveAuthFromEnv", () => {
+  it("is off without an issuer, optional with one, and checks its settings", () => {
+    expect(liveAuthFromEnv({}).mode).toBe("off");
+    const a = liveAuthFromEnv({ OIDC_ISSUER: "http://kc/realms/majid/", LIVE_GATEWAY_ROLES: "viewer, dispatcher" });
+    expect(a.mode).toBe("optional");
+    expect(a.roles).toEqual(["viewer", "dispatcher"]);
+    expect(liveAuthFromEnv({ OIDC_ISSUER: "http://kc/realms/majid", LIVE_GATEWAY_AUTH: "required" }).mode).toBe("required");
+    expect(() => liveAuthFromEnv({ LIVE_GATEWAY_AUTH: "required" })).toThrow(/OIDC_ISSUER/);
+    expect(() => liveAuthFromEnv({ LIVE_GATEWAY_AUTH: "maybe" })).toThrow(/LIVE_GATEWAY_AUTH/);
   });
 });

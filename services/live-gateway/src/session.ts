@@ -1,6 +1,7 @@
 import { bboxContains, type BBox } from "bayt-al-hikma/geo";
 import type { PositionFix, SearchQuery } from "@majid/positions";
-import { SubscribeSchema, type ServerMessage } from "./protocol.ts";
+import type { SocketAuth } from "bayt-al-hikma/auth";
+import { AuthSchema, SubscribeSchema, type ServerMessage } from "./protocol.ts";
 
 export interface SessionOptions {
   send(msg: ServerMessage): void;
@@ -9,6 +10,8 @@ export interface SessionOptions {
   search(q: SearchQuery): Promise<PositionFix[]>;
   /** Close the connection, for example when the snapshot can't be read. */
   close(code: number, reason: string): void;
+  /** The connection's sign-in (bayt-al-hikma's SocketAuth); none means the feed takes no tokens. */
+  auth?: Pick<SocketAuth, "mode" | "allowed" | "signIn">;
   now?: () => Date;
   maxLimit?: number;
   defaultLimit?: number;
@@ -29,6 +32,7 @@ interface Subscription {
  */
 export class LiveSession {
   private sub: Subscription | null = null;
+  private authCheck: Promise<void> | null = null;
   private seq = 0;
   private awaitingSnapshot = false;
   /** Assets the client holds inside its box. */
@@ -53,6 +57,18 @@ export class LiveSession {
       json = JSON.parse(raw);
     } catch {
       return this.opts.send({ type: "error", error: "invalid_message", detail: "not JSON" });
+    }
+    if ((json as { type?: unknown } | null)?.type === "auth") {
+      // A subscribe sent right after the token waits for its check.
+      const check = this.onAuth(json).finally(() => {
+        if (this.authCheck === check) this.authCheck = null;
+      });
+      this.authCheck = check;
+      return check;
+    }
+    if (this.authCheck) await this.authCheck.catch(() => undefined);
+    if (this.opts.auth && !this.opts.auth.allowed) {
+      return this.opts.send({ type: "error", error: "unauthorized", detail: "sign in first: send { type: \"auth\", token }" });
     }
     const parsed = SubscribeSchema.safeParse(json);
     if (!parsed.success) {
@@ -87,6 +103,18 @@ export class LiveSession {
     this.awaitingSnapshot = false;
     this.stats.snapshots += 1;
     this.opts.send({ type: "snapshot", id: m.id ?? null, server_time: this.now().toISOString(), truncated, assets });
+  }
+
+  private async onAuth(json: unknown): Promise<void> {
+    const parsed = AuthSchema.safeParse(json);
+    if (!parsed.success) return this.opts.send({ type: "error", error: "invalid_message", detail: "auth needs a token" });
+    if (!this.opts.auth || this.opts.auth.mode === "off") return this.opts.send({ type: "error", error: "auth_off", detail: "this feed takes no sign-in" });
+    const r = await this.opts.auth.signIn(parsed.data.token);
+    if (!r.ok) {
+      const error = r.error === "forbidden" ? "forbidden" : r.error === "unavailable" ? "auth_unavailable" : "unauthorized";
+      return this.opts.send({ type: "error", error, detail: r.detail });
+    }
+    this.opts.send({ type: "signed_in", username: r.identity.username, expires_at: new Date(r.identity.expiresAt).toISOString() });
   }
 
   private inside(f: PositionFix): boolean {

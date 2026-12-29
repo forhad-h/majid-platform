@@ -63,6 +63,9 @@ config:
   # the dispatcher or admin role, so the audit log records who made it.
   QUERY_API_AUTH: writes
   OIDC_ISSUER: REPLACE_WITH_OIDC_ISSUER
+  # The live feed takes the map's token and knows who is watching; set required
+  # (with QUERY_API_AUTH: all) to keep positions from anonymous viewers.
+  LIVE_GATEWAY_AUTH: optional
 
 web:
   # The map signs dispatchers in at the same issuer.

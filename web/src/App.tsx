@@ -14,7 +14,7 @@ import { LiveFeed, resolveLiveUrl, type FeedState } from "./live.ts";
 import { resolveMapStyle, type ResolvedStyle } from "./mapStyle.ts";
 import { ageSeconds, drawPosition } from "./motion.ts";
 import { viewBoxFromBounds } from "./viewport.ts";
-import { auth, authHeaders, currentPath, useSession } from "./auth.ts";
+import { accessToken, auth, authHeaders, currentPath, useSession } from "./auth.ts";
 
 function DeckOverlay(props: MapboxOverlayProps) {
   const overlay = useControl<MapboxOverlay>(() => new MapboxOverlay(props));
@@ -35,7 +35,7 @@ function useNow(ms: number): number {
 declare global {
   interface Window {
     /** Read-only handle for the browser smoke test and for debugging in the console. */
-    __majid?: { mode: () => string; has: (assetKey: string) => boolean; count: () => number };
+    __majid?: { mode: () => string; has: (assetKey: string) => boolean; count: () => number; liveUser: () => string | null };
   }
 }
 
@@ -48,12 +48,15 @@ function useLiveFeed(viewBox: ViewBox | null | undefined, enabled: boolean): Fee
         apiBase: config.apiBase,
         pollMs: config.pollMs,
         maxAgeSeconds: config.maxAgeSeconds,
+        token: accessToken,
       }),
   );
+  // Signing in or out, or a renewed token, reaches the feed at once.
+  useEffect(() => auth?.subscribe(() => feed.renewSignIn()), [feed]);
   useEffect(() => {
     if (!enabled) return;
     feed.start();
-    window.__majid = { mode: () => feed.getState().mode, has: (k) => feed.has(k), count: () => feed.getState().assets.length };
+    window.__majid = { mode: () => feed.getState().mode, has: (k) => feed.has(k), count: () => feed.getState().assets.length, liveUser: () => feed.signedInAs };
     return () => feed.stop();
   }, [feed, enabled]);
   useEffect(() => {
