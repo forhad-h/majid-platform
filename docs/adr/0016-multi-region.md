@@ -67,9 +67,9 @@ CI); the chart takes the same settings for real clusters.
   second at p99). Edge agents keep their buffer until a gateway accepts, so a fix
   is only at risk after a region acknowledged it.
 - A fix accepted by two regions is stored once in TimescaleDB and in ClickHouse's
-  raw table (ReplacingMergeTree, after merges), but the ClickHouse rollups count it
-  twice. Failovers are rare and the copies few (none in the demo); deduplicating
-  before the rollups is left for later.
+  raw table (ReplacingMergeTree, after merges). Since 2026-12-29 the analytics sink
+  drops a fix ClickHouse already holds before inserting, so the rollups count it once
+  too (see ADR 0008's update).
 - Each region runs its own schema registry. Records carry the publishing region's
   schema id, and readers decode Protobuf without asking the registry, so this works
   today; a shared or replicated registry is still a gap.

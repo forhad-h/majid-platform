@@ -5,7 +5,7 @@
  */
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { assetKey, encodeTelemetryMessage, telemetryEncoder, Topics, type TelemetryEvent } from "@majid/contracts";
-import { clickHouseFromEnv, dailySummary, hourlyActivity, migrateClickHouse, toRow } from "@majid/analytics";
+import { clickHouseFromEnv, dailySummary, hourlyActivity, migrateClickHouse, rebuildRollups, toRow } from "@majid/analytics";
 import { createIdempotentProducer, createKafka, ensureTopics, registerTelemetrySchema, schemaRegistryFromEnv, type Producer } from "@majid/kafka";
 import { AnalyticsSink } from "../../services/analytics-sink/src/sink.ts";
 
@@ -72,8 +72,31 @@ describe("analytics sink and rollups", () => {
     expect(hourly.reduce((s, r) => s + Number(r.fixes), 0)).toBe(30);
   });
 
-  it("keeps one row per fix when a batch is inserted again", async () => {
+  it("counts each fix once when copies arrive again (a failover copy or a redelivered batch)", async () => {
+    const before = sink.stats.duplicates;
+    const events = Array.from({ length: 30 }, (_, i) => fix(i));
+    await producer.send({ topic: Topics.TelemetryRaw, messages: events.map((e) => ({ key: assetKey(e), value: encodeTelemetryMessage(e) })) });
+    const deadline = Date.now() + 30_000;
+    while (sink.stats.duplicates - before < 30 && Date.now() < deadline) await new Promise((r) => setTimeout(r, 300));
+    expect(sink.stats.duplicates - before).toBe(30);
+    expect(await count()).toBe(30); // not even an unmerged copy
+    const daily = (await dailySummary(ch, 2, SRC)).rows;
+    expect(daily.reduce((s, r) => s + Number(r.fixes), 0)).toBe(30);
+    const hourly = (await hourlyActivity(ch, 1, SRC)).rows;
+    expect(hourly.reduce((s, r) => s + Number(r.fixes), 0)).toBe(30);
+  });
+
+  it("keeps one row per fix when a batch is inserted again, and a rebuild fixes the rollups", async () => {
+    // Straight into ClickHouse, past the sink: the raw table merges the copies, the rollups count them.
     await ch.insert("telemetry", Array.from({ length: 30 }, (_, i) => toRow(fix(i), 8)));
     expect(await count(true)).toBe(30);
+    const fixesPerDay = async () => (await dailySummary(ch, 2, SRC)).rows.reduce((s, r) => s + Number(r.fixes), 0);
+    expect(await fixesPerDay()).toBe(60);
+    const day = (ms: number) => new Date(ms).toISOString().slice(0, 10);
+    const r = await rebuildRollups(ch, { from: day(now), to: day(now + 30_000 + 86_400_000), source: SRC });
+    expect(r.fixes).toBe(30);
+    expect(await fixesPerDay()).toBe(30);
+    expect((await hourlyActivity(ch, 1, SRC)).rows.reduce((s, x) => s + Number(x.fixes), 0)).toBe(30);
+    expect(Number((await dailySummary(ch, 2, SRC)).rows.at(-1)!.assets)).toBe(3);
   });
 });

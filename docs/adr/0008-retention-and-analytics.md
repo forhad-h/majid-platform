@@ -45,3 +45,29 @@ months somewhere built for them.
   the analytics endpoints when ClickHouse is down, and everything else keeps working.
 - Compressed chunks drop the GIST and H3 indexes' benefit for area history older
   than a day; such queries scan the compressed segments instead.
+
+## Update, 2026-12-29: each fix counted once in the rollups
+
+The rollups are filled by materialized views on every insert, so a fix inserted
+twice was counted twice: a batch redelivered after a crash, or a fix two regions
+accepted during a failover (both copies are mirrored to every region and reach the
+sink on two topics). The raw table merged the copies; the rollups didn't.
+
+The sink now asks ClickHouse which fixes of a batch it already holds (the batch's
+assets over its time span, which the raw table's sort key makes cheap), drops those
+and any repeats inside the batch, and inserts the rest. Lookup and insert run one
+batch at a time, so two copies in concurrent batches can't both pass; the sink stays
+one replica per region for the same reason. `sink.stats.duplicates` counts what was
+dropped.
+
+Two other ways were weighed. Insert deduplication tokens only drop identical blocks,
+and the two copies arrive in different batches. Counting with an exact distinct
+state per day would hold every fix key in the rollup, which defeats it.
+
+For days counted before this change, `npm run analytics:rebuild -- --from
+YYYY-MM-DD [--to YYYY-MM-DD] [--source NAME]` recomputes the daily and hourly rollups
+from `telemetry FINAL`. `--to` is exclusive and defaults to today, so only closed
+days are rebuilt: a fix inserted for a day while it is rebuilt could be counted twice
+or missed. The integration test sends 30 fixes, sends them again (the rollups still
+say 30), inserts them a third time past the sink (60), and rebuilds (30).
+

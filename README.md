@@ -127,7 +127,7 @@ services/position-cache    telemetry -> Redis GEO cache, publishes each change
 services/query-api         latest, near, within, H3, history, geofences, analytics
 services/live-gateway      WebSocket push of position changes per viewport
 services/alert-engine      geofence and sudden-stop alerts
-services/analytics-sink    telemetry -> ClickHouse
+services/analytics-sink    telemetry -> ClickHouse, each fix once (`npm run analytics:rebuild` recomputes rollups)
 services/outbox-relay      outbox rows -> state.changes, exactly once
 services/edge-agent        store-and-forward agent, signed fixes, regional failover
 services/fleet-sim         simulated vans over MQTT
