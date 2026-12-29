@@ -276,6 +276,12 @@ export class RegionStack {
     for (const svc of [`redpanda-${region}`, `mm2-${region}`]) execFileSync("docker", ["network", "connect", "--alias", svc, WAN, containerId(svc)], { stdio: "pipe" });
   }
 
+  /** When each stored fix of one source was taken (epoch ms), to name the missing ones. */
+  async storedTimes(region: Region, source: string): Promise<Set<number>> {
+    const r = await this.db(region).query<{ ms: string }>("SELECT floor(extract(epoch FROM ts) * 1000) AS ms FROM telemetry WHERE source = $1", [source]);
+    return new Set(r.rows.map((x) => Number(x.ms)));
+  }
+
   /** Fixes stored in a region's database for one source. */
   async stored(region: Region, source: string): Promise<number> {
     const r = await this.db(region).query<{ n: string }>("SELECT count(*) AS n FROM telemetry WHERE source = $1", [source]);
@@ -405,6 +411,8 @@ export class AgentDriver {
   readonly acks: Ack[] = [];
   /** Event id to the acceptance that took it. */
   readonly accepted = new Map<string, Ack>();
+  /** A fix's time (epoch ms) to the acceptance that took it. */
+  readonly acceptedByTime = new Map<number, Ack>();
   readonly agent: EdgeAgent;
   readonly buffer: FixBuffer;
   readonly regions;
@@ -436,7 +444,10 @@ export class AgentDriver {
       if (r.status >= 200 && r.status < 300) {
         const ack = { region: r.region!, at: Date.now() };
         this.acks.push(ack);
-        for (const e of events as { event_id: string }[]) this.accepted.set(e.event_id, ack);
+        for (const e of events as { event_id: string; ts: string }[]) {
+          this.accepted.set(e.event_id, ack);
+          this.acceptedByTime.set(Date.parse(e.ts), ack);
+        }
       }
       return r;
     };
@@ -507,4 +518,30 @@ export async function converge(stack: RegionStack, source: string, expected: num
   );
   for (const r of REGIONS) stored[r] = await stack.stored(r, source);
   return { stored, ms: Date.now() - t, ok };
+}
+
+export interface MissingFix {
+  /** When the fix was taken. */
+  ts: string;
+  /** The region whose gateway accepted it, and when (ms after `since`). */
+  acceptedBy: string | null;
+  acceptedAfterMs: number | null;
+}
+
+/**
+ * The fixes an agent had accepted that a region doesn't store, with who accepted
+ * each and when: a missing fix accepted by a region just before it was killed
+ * points at that region's broker; one accepted elsewhere points at the copy.
+ */
+export async function missingFixes(stack: RegionStack, driver: AgentDriver, since: number): Promise<Record<string, MissingFix[]>> {
+  const out: Record<string, MissingFix[]> = {};
+  for (const r of REGIONS) {
+    const stored = await stack.storedTimes(r, driver.device.source);
+    const missing: MissingFix[] = [];
+    for (const [ms, ack] of driver.acceptedByTime) {
+      if (!stored.has(ms)) missing.push({ ts: new Date(ms).toISOString(), acceptedBy: ack.region, acceptedAfterMs: ack.at - since });
+    }
+    if (missing.length > 0) out[r] = missing.sort((a, b) => a.ts.localeCompare(b.ts));
+  }
+  return out;
 }

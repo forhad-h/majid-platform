@@ -19,6 +19,10 @@ services:
       - --schema-registry-addr=internal://0.0.0.0:8081,external://0.0.0.0:18081
       - --set
       - redpanda.auto_create_topics_enabled=false
+      # Acknowledge only what is on disk (dev-container mode caches writes), so a
+      # crashed broker keeps every fix it said yes to, as in production.
+      - --set
+      - redpanda.write_caching_default=false
     ports:
       - "${MAJID_KAFKA_PORT:-19092}:19092"
       - "${MAJID_SCHEMA_REGISTRY_PORT:-18081}:18081"

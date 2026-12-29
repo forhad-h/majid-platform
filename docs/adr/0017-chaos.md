@@ -68,3 +68,23 @@ there.
   the other regions.
 - Faults not covered: disk loss in a region (copies not yet made are lost; see ADR
   0016), clock skew, slow networks rather than cut ones, a lost Postgres or Redis.
+
+## Update, 2026-12-29: the fix lost in a region failover
+
+Twice in CI (the chaos suite's region failover, and once the regions demo) the
+killed region came back one fix short: the other two regions held it, so the
+region's gateway had accepted it and MirrorMaker 2 had copied it out, yet the
+region's own writer never stored it. The cause is Redpanda's dev-container mode,
+which turns on write caching (`write_caching_default: true`): a produce with
+`acks=all` is acknowledged once the broker holds it in memory, before it reaches
+disk. Killing the broker drops whatever it had acknowledged since its last flush
+(at most about 100 ms of fixes, which is why it was one fix and only sometimes).
+Measured directly: 2,000 messages produced with `acks=all`, broker killed at once,
+restarted: 0 left with write caching on, all 2,000 with it off.
+
+So the dev, regions and in-cluster dev brokers now set
+`redpanda.write_caching_default=false`, as production brokers have it (MSK and
+Redpanda in production mode acknowledge only what is written), and the regions
+demo's and the chaos suite's reports name any fix a region is missing, with the
+region that accepted it and when, so a future loss shows its cause at once
+(`missingFixes` in `scripts/regions/harness.ts`).

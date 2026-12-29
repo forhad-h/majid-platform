@@ -5,7 +5,7 @@
   (dict "name" "redpanda" "image" .Values.infra.redpanda.image "ports" (list 9092 8081) "mount" "/var/lib/redpanda/data" "memory" "1536Mi"
     "args" (list "redpanda" "start" "--mode=dev-container" "--smp=1" (printf "--memory=%s" .Values.infra.redpanda.memory) "--overprovisioned"
       "--kafka-addr=internal://0.0.0.0:9092" (printf "--advertise-kafka-addr=internal://%s-redpanda:9092" .Release.Name)
-      "--schema-registry-addr=internal://0.0.0.0:8081" "--set" "redpanda.auto_create_topics_enabled=false")
+      "--schema-registry-addr=internal://0.0.0.0:8081" "--set" "redpanda.auto_create_topics_enabled=false" "--set" "redpanda.write_caching_default=false")
     "probe" (dict "tcpSocket" (dict "port" 9092)))
   (dict "name" "timescaledb" "image" .Values.infra.timescaledb.image "ports" (list 5432) "mount" "/home/postgres/pgdata" "memory" "1Gi"
     "env" (dict "POSTGRES_USER" "majid" "POSTGRES_PASSWORD" "majid" "POSTGRES_DB" "majid")
