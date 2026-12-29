@@ -1,0 +1,161 @@
+{
+  "realm": "majid",
+  "displayName": "Ibn Majid",
+  "enabled": true,
+  "sslRequired": "external",
+  "registrationAllowed": false,
+  "loginWithEmailAllowed": true,
+  "rememberMe": false,
+  "bruteForceProtected": true,
+  "accessTokenLifespan": 300,
+  "ssoSessionIdleTimeout": 1800,
+  "ssoSessionMaxLifespan": 36000,
+  "revokeRefreshToken": true,
+  "refreshTokenMaxReuse": 0,
+  "roles": {
+    "realm": [
+      {
+        "name": "viewer",
+        "description": "Watches the map read-only"
+      },
+      {
+        "name": "dispatcher",
+        "description": "Draws and changes geofences, acknowledges alerts, edits vehicle state from the console"
+      },
+      {
+        "name": "admin",
+        "description": "Everything a dispatcher does"
+      }
+    ]
+  },
+  "clients": [
+    {
+      "clientId": "majid-web",
+      "name": "Ibn Majid map",
+      "enabled": true,
+      "publicClient": true,
+      "protocol": "openid-connect",
+      "standardFlowEnabled": true,
+      "implicitFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": false,
+      "frontchannelLogout": true,
+      "rootUrl": "http://localhost:5173",
+      "baseUrl": "/",
+      "redirectUris": [
+        "http://localhost:5173/*",
+        "http://127.0.0.1:5173/*"
+      ],
+      "webOrigins": [
+        "http://localhost:5173",
+        "http://127.0.0.1:5173"
+      ],
+      "attributes": {
+        "pkce.code.challenge.method": "S256",
+        "post.logout.redirect.uris": "http://localhost:5173/*##http://127.0.0.1:5173/*"
+      },
+      "protocolMappers": [
+        {
+          "name": "audience majid-api",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "config": {
+            "included.custom.audience": "majid-api",
+            "access.token.introspection": "true",
+            "access.token.claim": "true",
+            "id.token.claim": "false",
+            "lightweight.claim": "false"
+          }
+        }
+      ]
+    },
+    {
+      "clientId": "majid-dev-cli",
+      "name": "Ibn Majid dev scripts (password grant, development only)",
+      "enabled": true,
+      "publicClient": true,
+      "protocol": "openid-connect",
+      "standardFlowEnabled": false,
+      "implicitFlowEnabled": false,
+      "directAccessGrantsEnabled": true,
+      "serviceAccountsEnabled": false,
+      "protocolMappers": [
+        {
+          "name": "audience majid-api",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "config": {
+            "included.custom.audience": "majid-api",
+            "access.token.introspection": "true",
+            "access.token.claim": "true",
+            "id.token.claim": "false",
+            "lightweight.claim": "false"
+          }
+        }
+      ]
+    }
+  ],
+  "users": [
+    {
+      "id": "3b0e8f0a-5c1d-4e6b-9a12-1f2d3c4b5a01",
+      "username": "dana",
+      "enabled": true,
+      "emailVerified": true,
+      "firstName": "Dana",
+      "lastName": "Rossi",
+      "email": "dana@majid.local",
+      "credentials": [
+        {
+          "type": "password",
+          "value": "majid-demo",
+          "temporary": false
+        }
+      ],
+      "realmRoles": [
+        "dispatcher"
+      ],
+      "requiredActions": []
+    },
+    {
+      "id": "3b0e8f0a-5c1d-4e6b-9a12-1f2d3c4b5a02",
+      "username": "omar",
+      "enabled": true,
+      "emailVerified": true,
+      "firstName": "Omar",
+      "lastName": "Haddad",
+      "email": "omar@majid.local",
+      "credentials": [
+        {
+          "type": "password",
+          "value": "majid-demo",
+          "temporary": false
+        }
+      ],
+      "realmRoles": [
+        "admin",
+        "dispatcher"
+      ],
+      "requiredActions": []
+    },
+    {
+      "id": "3b0e8f0a-5c1d-4e6b-9a12-1f2d3c4b5a03",
+      "username": "vera",
+      "enabled": true,
+      "emailVerified": true,
+      "firstName": "Vera",
+      "lastName": "Lind",
+      "email": "vera@majid.local",
+      "credentials": [
+        {
+          "type": "password",
+          "value": "majid-demo",
+          "temporary": false
+        }
+      ],
+      "realmRoles": [
+        "viewer"
+      ],
+      "requiredActions": []
+    }
+  ]
+}

@@ -67,9 +67,25 @@ Nizam al-Mulk's operator sign-in). A change from a signed-in caller is recorded 
   reads stay open. 401 without a valid token, 403 without the role.
 - `all`: reads need a token too.
 
-Gaps: the map has no sign-in screen yet, so with `writes` its geofence drawing is
-refused (Nizam's browser sign-in is the pattern to reuse next); the dev stack has
-no OIDC provider of its own (tests sign tokens with `bayt-al-hikma/auth/testing`);
-cross-origin browsers can't send the token (no CORS preflight; the map goes through
-its own proxy); devices and the edge sync still identify themselves by
+Gaps: cross-origin browsers can't send the token (no CORS preflight; the map goes
+through its own proxy); devices and the edge sync still identify themselves by
 certificate, not by a person.
+
+## Update, 2026-12-29: sign-in on the map
+
+The map signs dispatchers in (OIDC code flow with PKCE) when it is built with
+`VITE_OIDC_ISSUER`: a Sign in button and the signed-in name in the panel, and
+"Sign in to draw geofences" in place of the draw tool until then. Its requests
+carry the access token, renewed in the background. The session logic is shared in
+bayt-al-hikma 0.16.0 (`/auth-browser`, moved there from Nizam al-Mulk's React
+`AuthProvider`); the map only wires it to oidc-client-ts and React. `make auth-up`
+starts a dev Keycloak on :8180 with the realm in `infra/keycloak` (dana and omar
+may draw, vera only watches; password `majid-demo`; a password-grant client
+`majid-dev-cli` for scripts, development only). CI runs the query API with
+`QUERY_API_AUTH=writes`, signs in as dana on the map, draws a geofence, waits for
+its alert, and checks that the audit log names `user:dana`, verified.
+
+Still open: the map's issuer is fixed at build time (a runtime setting would let
+one image serve several environments); the dispatch console's edits and alert
+acknowledgements have no buttons on the map yet, so only the API exercises them
+signed in; the live WebSocket feed does not check tokens (it only reads).

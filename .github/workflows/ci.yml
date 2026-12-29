@@ -51,7 +51,7 @@ jobs:
         # The dev PKI first: EMQX's device listener (8883) mounts its certificates.
         run: |
           scripts/dev-pki.sh init
-          docker compose -f infra/compose/docker-compose.yml up -d --wait redpanda timescaledb redis emqx clickhouse
+          docker compose -f infra/compose/docker-compose.yml up -d --wait redpanda timescaledb redis emqx clickhouse keycloak
       - run: npm run db:migrate
       - run: npm run kafka:topics
       - name: Register the telemetry schema (BACKWARD)
@@ -76,10 +76,11 @@ jobs:
           # Only new fixes, not the messages the integration tests left on the topic.
           WRITER_FROM_BEGINNING=false nohup npm run dev:writer > .tmp/e2e/writer.log 2>&1 &
           nohup npm run dev:position-cache > .tmp/e2e/position-cache.log 2>&1 &
-          nohup npm run dev:query-api > .tmp/e2e/query-api.log 2>&1 &
+          # Sign-in on: every change needs a dispatcher's token from the dev Keycloak.
+          QUERY_API_AUTH=writes OIDC_ISSUER=http://localhost:8180/realms/majid nohup npm run dev:query-api > .tmp/e2e/query-api.log 2>&1 &
           nohup npm run dev:live-gateway > .tmp/e2e/live-gateway.log 2>&1 &
           nohup npm run dev:alert-engine > .tmp/e2e/alert-engine.log 2>&1 &
-          npm run build:web
+          VITE_OIDC_ISSUER=http://localhost:8180/realms/majid npm run build:web
           nohup npm run preview -w web -- --strictPort > .tmp/e2e/web.log 2>&1 &
           # The cache consumer starts at the newest messages, so start the fixture
           # replay once it is up.
@@ -99,7 +100,7 @@ jobs:
           FLEET_SIZE=1000 nohup npm run dev:fleet-sim > .tmp/e2e/fleet-sim.log 2>&1 &
           FLEET_SIZE=1000 npm run fleet:check
           # Plan 09: draw a geofence on the map; the vans entering it raise alerts there.
-          npm run geofence:check
+          SIGN_IN_USER=dana SIGN_IN_PASSWORD=majid-demo npm run geofence:check
           # Stop the fleet so it doesn't load the benchmark below.
           pkill -f "services/fleet-sim" || true
       # After the map test: the benchmark's 100K assets would otherwise warm into the

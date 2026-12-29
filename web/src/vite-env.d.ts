@@ -10,6 +10,8 @@ interface ImportMetaEnv {
   readonly VITE_INITIAL_LON?: string;
   readonly VITE_INITIAL_LAT?: string;
   readonly VITE_INITIAL_ZOOM?: string;
+  readonly VITE_OIDC_ISSUER?: string;
+  readonly VITE_OIDC_CLIENT_ID?: string;
 }
 
 interface ImportMeta {

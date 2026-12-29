@@ -19,6 +19,14 @@ export const config = {
   pollMs: num(import.meta.env.VITE_POLL_MS, 5000),
   /** Assets whose last fix is older than this are left off the map. */
   maxAgeSeconds: num(import.meta.env.VITE_MAX_AGE_SECONDS, 900),
+  /**
+   * Sign-in (OIDC): the provider's issuer and this map's public client. Without
+   * an issuer the map has no sign-in and changes go unsigned (the query API's
+   * QUERY_API_AUTH=off or optional). With one, drawing needs a signed-in
+   * dispatcher, and the query API records who drew what.
+   */
+  oidcIssuer: import.meta.env.VITE_OIDC_ISSUER || null,
+  oidcClientId: import.meta.env.VITE_OIDC_CLIENT_ID || "majid-web",
   /** Initial view: the default OpenSky box in .env (Switzerland). */
   initialView: {
     longitude: num(import.meta.env.VITE_INITIAL_LON, 8.2),

@@ -164,3 +164,16 @@ body,
 .alerts li.critical {
   border-color: #dc2626;
 }
+
+.session {
+  margin: 6px 0;
+  font-size: 13px;
+}
+button.link {
+  background: none;
+  border: none;
+  padding: 0;
+  color: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}

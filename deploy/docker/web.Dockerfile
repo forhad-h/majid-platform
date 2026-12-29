@@ -3,6 +3,7 @@
 # the query API and /live to the live gateway, like Vite's dev proxy.
 #
 #   docker build -f deploy/docker/web.Dockerfile -t majid-web:dev .
+#   (with sign-in: --build-arg VITE_OIDC_ISSUER=https://sso.example.com/realms/majid)
 FROM node:22.22-bookworm-slim AS build
 WORKDIR /app
 COPY package.json package-lock.json ./
@@ -17,7 +18,11 @@ RUN --mount=type=secret,id=npm_ca,required=false \
     npm ci --no-audit --no-fund
 COPY tsconfig.base.json ./
 COPY web ./web
-RUN npm run build -w web
+# Sign-in on the map: the OIDC issuer and this map's public client, built in
+# (Vite inlines VITE_* at build time). Empty: no sign-in button.
+ARG VITE_OIDC_ISSUER=""
+ARG VITE_OIDC_CLIENT_ID="majid-web"
+RUN VITE_OIDC_ISSUER="$VITE_OIDC_ISSUER" VITE_OIDC_CLIENT_ID="$VITE_OIDC_CLIENT_ID" npm run build -w web
 
 FROM nginxinc/nginx-unprivileged:1.29-alpine
 COPY deploy/docker/web.nginx.conf.template /etc/nginx/templates/default.conf.template
