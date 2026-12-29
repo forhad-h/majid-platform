@@ -64,6 +64,11 @@ config:
   QUERY_API_AUTH: writes
   OIDC_ISSUER: REPLACE_WITH_OIDC_ISSUER
 
+web:
+  # The map signs dispatchers in at the same issuer.
+  oidc:
+    issuer: REPLACE_WITH_OIDC_ISSUER
+
 services:
   ingest-gateway: { replicas: 3 }
   query-api: { replicas: 3 }

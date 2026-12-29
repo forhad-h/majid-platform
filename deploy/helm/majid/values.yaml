@@ -191,6 +191,11 @@ web:
   enabled: true
   replicas: 1
   port: 8080
+  # Sign-in on the map: the OIDC issuer (empty: no sign-in button) and the map's
+  # public client. Read when the map starts, so the same image serves any issuer.
+  oidc:
+    issuer: ""
+    clientId: majid-web
 
 ingress:
   enabled: false

@@ -103,3 +103,17 @@ the replay tool still rebuilds the same state. Each edit is audited as
 the alert her geofence raised, sets that van to loading with a note, and checks all
 three audit rows name `user:dana`, verified. A console that must work offline still
 syncs Automerge changes itself (`POST .../state/sync`).
+
+one image serve several environments); the dispatch console's edits and alert
+acknowledgements have no buttons on the map yet, so only the API exercises them
+signed in; the live WebSocket feed does not check tokens (it only reads).
+
+## Update, 2026-12-29: the map's issuer at start
+
+The map reads its sign-in settings when it starts, from `/config.js`
+(`window.__MAJID_CONFIG__`), loaded before the app. The map image's nginx writes
+that file from its environment (`OIDC_ISSUER`, `OIDC_CLIENT_ID`, never cached), and
+the chart sets them from `web.oidc.issuer` and `web.oidc.clientId`, so one image
+serves every environment; the build argument is gone. A runtime value wins over
+`VITE_OIDC_ISSUER`, which still serves development (`public/config.js` is empty
+there). The kind demo installs with an issuer and checks `/config.js` carries it.
