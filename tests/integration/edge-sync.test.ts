@@ -178,4 +178,34 @@ describe("the dispatch console's edits", () => {
     expect(rows.every((r) => r.details?.edge === "console:dispatch-1" && r.details?.actor_verified === false)).toBe(true);
     expect(rows[0]!.details?.changes).toBeGreaterThan(0);
   });
+
+  it("take plain-field edits from the map, merged like a sync and picked up by the van", async () => {
+    const before = (await sync.state(ASSET))!;
+    const edited = await api.inject({
+      method: "PATCH",
+      url: `/v1/assets/${ASSET}/state`,
+      headers: { "x-majid-actor": "dispatcher.ana" },
+      payload: { status: "loading", add_note: "dock 4", remove_cargo: "pallet 1" },
+    });
+    expect(edited.statusCode).toBe(200);
+    const state = edited.json().state;
+    expect(state.status).toBe("loading");
+    expect(state.notes).toEqual([...before.state.notes, "dock 4"]);
+    expect(state.cargo).toEqual([]);
+
+    // The van syncs and gets the console's edit; the log still replays to the same state.
+    const tracker = new EdgeAssetState(join(work, "tracker.sqlite"), TRACKER);
+    expect(await tracker.sync(sender(TRACKER))).toBe(true);
+    expect(tracker.state.status).toBe("loading");
+    tracker.close();
+    expect((await replayAsset(sync, ASSET))!.matchesStored).toBe(true);
+
+    const rows = await listAudit(pool, { resourceType: "asset_state", resourceId: ASSET });
+    const last = rows.at(-1)!;
+    expect(last.actor).toBe("api:dispatcher.ana");
+    expect(last.details).toMatchObject({ edge: "console:map", fields: ["status", "add_note", "remove_cargo"] });
+
+    expect((await api.inject({ method: "PATCH", url: `/v1/assets/${ASSET}/state`, payload: {} })).statusCode).toBe(400);
+    expect((await api.inject({ method: "PATCH", url: `/v1/assets/${ASSET}/state`, payload: { colour: "red" } })).statusCode).toBe(400);
+  });
 });
