@@ -13,6 +13,7 @@ import { LiveFeed, resolveLiveUrl, type FeedState } from "./live.ts";
 import { resolveMapStyle, type ResolvedStyle } from "./mapStyle.ts";
 import { ageSeconds, drawPosition } from "./motion.ts";
 import { viewBoxFromBounds } from "./viewport.ts";
+import { auth, authHeaders, currentPath, useSession } from "./auth.ts";
 
 function DeckOverlay(props: MapboxOverlayProps) {
   const overlay = useControl<MapboxOverlay>(() => new MapboxOverlay(props));
@@ -68,8 +69,16 @@ function useGeofencesAndAlerts(enabled: boolean) {
   useEffect(() => {
     if (!enabled) return;
     let stop = false;
-    const loadFences = () => fetchGeofences(config.apiBase).then((g) => !stop && setGeofences(g)).catch(() => undefined);
-    const loadAlerts = () => fetchAlerts(config.apiBase, 8).then((a) => !stop && setAlerts(a)).catch(() => undefined);
+    const loadFences = () =>
+      authHeaders()
+        .then((h) => fetchGeofences(config.apiBase, undefined, h))
+        .then((g) => !stop && setGeofences(g))
+        .catch(() => undefined);
+    const loadAlerts = () =>
+      authHeaders()
+        .then((h) => fetchAlerts(config.apiBase, 8, undefined, h))
+        .then((a) => !stop && setAlerts(a))
+        .catch(() => undefined);
     void loadFences();
     void loadAlerts();
     const f = setInterval(loadFences, 10_000);
@@ -106,6 +115,9 @@ export function App() {
   const [zoom, setZoom] = useState(config.initialView.zoom);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const now = useNow(1000);
+  const session = useSession();
+  // With sign-in on, only a signed-in user may draw (the query API checks the role).
+  const mayDraw = !session.enabled || session.status === "signed-in";
 
   useEffect(() => {
     void resolveMapStyle(config.mapStyleUrl).then(setStyle);
@@ -146,7 +158,7 @@ export function App() {
     const ring = draft ? ringFromClicks(draft) : null;
     if (!ring) return;
     try {
-      await createGeofence(config.apiBase, `Geofence ${geofences.length + 1}`, ring);
+      await createGeofence(config.apiBase, `Geofence ${geofences.length + 1}`, ring, await authHeaders());
       setDraft(null);
       setDrawError(null);
       reload();
@@ -192,11 +204,18 @@ export function App() {
           {statusText(feed, updatedAgo)}
         </p>
         {style.offline && <p className="status muted">Basemap unavailable, showing an offline grid.</p>}
+        <SignIn session={session} />
         <div className="draw" data-testid="draw-tools">
           {draft === null ? (
-            <button type="button" data-testid="draw-geofence" onClick={() => setDraft([])}>
-              Draw geofence
-            </button>
+            mayDraw ? (
+              <button type="button" data-testid="draw-geofence" onClick={() => setDraft([])}>
+                Draw geofence
+              </button>
+            ) : (
+              <button type="button" data-testid="sign-in-to-draw" onClick={() => void auth?.signIn(currentPath())}>
+                Sign in to draw geofences
+              </button>
+            )
           ) : (
             <>
               <span>{draft.length < 3 ? `Click the map to add corners (${draft.length} of at least 3)` : `${draft.length} corners`}</span>
@@ -238,6 +257,29 @@ export function App() {
 
       {selected && <AssetDetails asset={selected} nowMs={now} skewMs={skewMs} onClose={() => setSelectedId(null)} />}
     </div>
+  );
+}
+
+/** Who is signed in, with sign-in and sign-out; nothing when the map has no sign-in. */
+function SignIn({ session }: { session: ReturnType<typeof useSession> }) {
+  if (!session.enabled || session.status === "loading") return null;
+  if (session.status === "signed-in" && session.user) {
+    return (
+      <p className="session" data-testid="session">
+        Signed in as <strong data-testid="session-name">{session.user.name}</strong>{" "}
+        <button type="button" className="link" onClick={() => void auth?.signOut()}>
+          Sign out
+        </button>
+      </p>
+    );
+  }
+  return (
+    <p className="session" data-testid="session">
+      {session.status === "expired" ? <span role="alert">Your session has ended. </span> : null}
+      <button type="button" data-testid="sign-in" onClick={() => void auth?.signIn(currentPath())}>
+        Sign in
+      </button>
+    </p>
   );
 }
 

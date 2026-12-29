@@ -16,7 +16,7 @@
  */
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { AgentDriver, RegionStack, converge, waitFor, type DeviceFiles } from "../regions/harness.ts";
+import { AgentDriver, RegionStack, converge, missingFixes, waitFor, type DeviceFiles } from "../regions/harness.ts";
 import { REGIONS, type Region } from "../regions/topology.ts";
 
 interface Check {
@@ -75,9 +75,16 @@ async function settle(drivers: AgentDriver[]): Promise<{ checks: Check[]; fixes:
     fixes += recorded;
     const c = await converge(stack, d.device.source, recorded);
     convergedMs = Math.max(convergedMs, c.ms);
+    // Name the missing fixes: who accepted each, and when (ms after the suite began).
+    const missing = c.ok ? {} : await missingFixes(stack, d, t0);
     for (const r of REGIONS) {
       lost += Math.max(0, recorded - c.stored[r]!);
-      checks.push({ name: `agent ${d.device.deviceId.split("-").pop()}: region ${r} stores every fix`, ok: c.stored[r] === recorded, detail: `${c.stored[r]} of ${recorded}` });
+      const gone = (missing[r] ?? []).map((m) => `${m.ts} accepted by ${m.acceptedBy ?? "nobody"} at +${m.acceptedAfterMs ?? "?"} ms`);
+      checks.push({
+        name: `agent ${d.device.deviceId.split("-").pop()}: region ${r} stores every fix`,
+        ok: c.stored[r] === recorded,
+        detail: `${c.stored[r]} of ${recorded}${gone.length ? `; missing ${gone.join(", ")}` : ""}`,
+      });
     }
     checks.push({ name: `agent ${d.device.deviceId.split("-").pop()}: buffer empty`, ok: d.buffer.pending() === 0, detail: `${d.buffer.pending()} left` });
     d.close();

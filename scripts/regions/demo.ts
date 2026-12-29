@@ -12,7 +12,7 @@
  */
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { AgentDriver, Observer, RegionStack, converge, percentile, waitFor } from "./harness.ts";
+import { AgentDriver, Observer, RegionStack, converge, missingFixes, percentile, waitFor } from "./harness.ts";
 import { REGIONS } from "./topology.ts";
 
 const env = process.env;
@@ -67,7 +67,9 @@ await sleep(AFTER_MS);
 await driver.stop();
 const recorded = driver.agent.recorded;
 say(`recorded ${recorded} fixes; ${driver.buffer.pending()} left in the buffer`);
-const { stored, ms: convergedMs } = await converge(stack, device.source, recorded);
+const { stored, ms: convergedMs, ok: converged } = await converge(stack, device.source, recorded);
+// Name what a region is missing: who accepted each lost fix and when, relative to the kill.
+const missing = converged ? {} : await missingFixes(stack, driver, killAt);
 
 const lags = observer.copyLagsMs();
 const published: Record<string, number> = {};
@@ -94,6 +96,7 @@ const report = {
   // A fix accepted by two regions (its answer lost just before a switch) counts in both. Stored once.
   published_by_region: published,
   stored,
+  missing,
   converged_ms: convergedMs,
   checks,
   pass: checks.every((c) => c.ok),
@@ -106,5 +109,8 @@ await stack.shutdown();
 console.log("");
 for (const c of checks) console.log(`${c.ok ? "PASS" : "FAIL"}  ${c.name}: ${c.detail}`);
 console.log(`copy lag p50 ${report.copy_lag_ms.p50} ms, p99 ${report.copy_lag_ms.p99} ms; ${notYetCopied} fixes not yet copied out of region a when it died`);
+for (const [r, list] of Object.entries(missing)) {
+  for (const m of list) console.log(`region ${r} is missing the fix of ${m.ts}, accepted by ${m.acceptedBy ?? "nobody"} ${m.acceptedAfterMs ?? "?"} ms after the kill`);
+}
 console.log(`report: ${join(work, "report.json")}`);
 process.exit(report.pass ? 0 : 1);

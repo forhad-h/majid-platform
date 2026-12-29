@@ -19,6 +19,10 @@ services:
       - --schema-registry-addr=internal://0.0.0.0:8081,external://0.0.0.0:18081
       - --set
       - redpanda.auto_create_topics_enabled=false
+      # Acknowledge only what is on disk (dev-container mode caches writes), so a
+      # crashed broker keeps every fix it said yes to, as in production.
+      - --set
+      - redpanda.write_caching_default=false
     ports:
       - "${MAJID_KAFKA_PORT:-19092}:19092"
       - "${MAJID_SCHEMA_REGISTRY_PORT:-18081}:18081"
@@ -61,6 +65,34 @@ services:
       interval: 5s
       timeout: 5s
       retries: 30
+
+  keycloak:
+    # Sign-in for the map and the query API (OIDC). Dev mode only: in-memory
+    # store, plain HTTP, and the demo realm in infra/keycloak imported on every
+    # start (users dana, omar and vera, password majid-demo). `make auth-up`
+    # starts it; admin console on :8180/admin (admin / admin).
+    image: keycloak/keycloak:26.8
+    command: ["start-dev", "--import-realm"]
+    environment:
+      KC_BOOTSTRAP_ADMIN_USERNAME: admin
+      KC_BOOTSTRAP_ADMIN_PASSWORD: admin
+      KC_HEALTH_ENABLED: "true"
+    ports:
+      - "${MAJID_KEYCLOAK_PORT:-8180}:8080"
+    volumes:
+      - ../keycloak:/opt/keycloak/data/import:ro
+    healthcheck:
+      # The image has no curl, so ask the management port through bash's /dev/tcp.
+      test:
+        - CMD-SHELL
+        - >-
+          exec 3<>/dev/tcp/127.0.0.1/9000 &&
+          printf 'GET /health/ready HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n' >&3 &&
+          grep -q '"UP"' <&3
+      interval: 3s
+      timeout: 5s
+      retries: 60
+      start_period: 10s
 
   emqx:
     # MQTT broker for the fleet: vehicles publish to fleet/<id>/telemetry and the
