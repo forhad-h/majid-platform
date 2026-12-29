@@ -18,6 +18,7 @@ export interface Alert {
   event_ts: string;
   lat: number;
   lon: number;
+  acknowledged_at?: string | null;
 }
 
 const json = async <T>(res: Response): Promise<T> => {
@@ -55,6 +56,13 @@ export async function createGeofence(base: string, name: string, ring: [number, 
   if (res.status === 401) throw new Error("Sign in again to save geofences");
   if (res.status === 403) throw new Error("Your account may not change geofences (needs the dispatcher role)");
   return json<Geofence>(res);
+}
+
+export async function acknowledgeAlert(base: string, id: string, headers: Headers = {}): Promise<Alert> {
+  const res = await fetch(url(base, `/v1/alerts/${encodeURIComponent(id)}/ack`), { method: "POST", headers });
+  if (res.status === 401) throw new Error("Sign in again to acknowledge alerts");
+  if (res.status === 403) throw new Error("Your account may not acknowledge alerts (needs the dispatcher role)");
+  return json<Alert>(res);
 }
 
 /**

@@ -94,7 +94,7 @@ body,
   font-size: 16px;
   margin: 0;
 }
-.details button {
+.details header button {
   border: 0;
   background: none;
   font-size: 20px;
@@ -176,4 +176,37 @@ button.link {
   color: inherit;
   text-decoration: underline;
   cursor: pointer;
+}
+
+.alerts li button {
+  margin-left: 4px;
+}
+.alerts li button.link {
+  margin-left: 0;
+  text-align: left;
+}
+.dispatch {
+  margin-top: 8px;
+  border-top: 1px solid rgba(0, 0, 0, 0.1);
+  padding-top: 6px;
+}
+.dispatch h3 {
+  margin: 0 0 4px;
+  font-size: 13px;
+}
+.dispatch .notes {
+  margin: 4px 0;
+  padding-left: 16px;
+  font-size: 12px;
+}
+.dispatch-form {
+  display: grid;
+  gap: 4px;
+  font-size: 12px;
+}
+.dispatch-form label {
+  display: grid;
+  grid-template-columns: 50px 1fr;
+  align-items: center;
+  gap: 4px;
 }

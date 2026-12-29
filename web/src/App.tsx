@@ -8,7 +8,8 @@ import { config } from "./config.ts";
 import { assetLabel, formatAge, formatAltitude, formatCoord, formatHeading, formatSpeed } from "./format.ts";
 import { LEGEND } from "./icons.ts";
 import { assetLayers } from "./layers.ts";
-import { alertLine, createGeofence, fetchAlerts, fetchGeofences, geofenceLayers, ringFromClicks, type Alert, type Geofence } from "./geofences.ts";
+import { acknowledgeAlert, alertLine, createGeofence, fetchAlerts, fetchGeofences, geofenceLayers, ringFromClicks, type Alert, type Geofence } from "./geofences.ts";
+import { editAssetState, editFrom, fetchAssetState, STATUSES, type StoredAssetState } from "./assetState.ts";
 import { LiveFeed, resolveLiveUrl, type FeedState } from "./live.ts";
 import { resolveMapStyle, type ResolvedStyle } from "./mapStyle.ts";
 import { ageSeconds, drawPosition } from "./motion.ts";
@@ -116,8 +117,9 @@ export function App() {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const now = useNow(1000);
   const session = useSession();
-  // With sign-in on, only a signed-in user may draw (the query API checks the role).
+  // With sign-in on, only a signed-in user may draw, acknowledge or edit (the query API checks the role).
   const mayDraw = !session.enabled || session.status === "signed-in";
+  const [alertError, setAlertError] = useState<string | null>(null);
 
   useEffect(() => {
     void resolveMapStyle(config.mapStyleUrl).then(setStyle);
@@ -247,15 +249,39 @@ export function App() {
           <h2>Alerts</h2>
           <ul>
             {alerts.map((a) => (
-              <li key={a.id} className={a.severity}>
-                {alertLine(a, now)}
+              <li key={a.id} className={a.severity} data-alert-id={a.id}>
+                <button type="button" className="link" data-testid="alert-asset" onClick={() => setSelectedId(a.asset_key)}>
+                  {alertLine(a, now)}
+                </button>{" "}
+                {a.acknowledged_at ? (
+                  <span className="muted" data-testid="alert-acknowledged">
+                    acknowledged
+                  </span>
+                ) : mayDraw ? (
+                  <button
+                    type="button"
+                    data-testid="acknowledge-alert"
+                    onClick={() =>
+                      void authHeaders()
+                        .then((h) => acknowledgeAlert(config.apiBase, a.id, h))
+                        .then(() => {
+                          setAlertError(null);
+                          reload();
+                        })
+                        .catch((err: Error) => setAlertError(err.message))
+                    }
+                  >
+                    Acknowledge
+                  </button>
+                ) : null}
               </li>
             ))}
           </ul>
+          {alertError && <p className="status error">{alertError}</p>}
         </section>
       )}
 
-      {selected && <AssetDetails asset={selected} nowMs={now} skewMs={skewMs} onClose={() => setSelectedId(null)} />}
+      {selected && <AssetDetails asset={selected} nowMs={now} skewMs={skewMs} mayEdit={mayDraw} onClose={() => setSelectedId(null)} />}
     </div>
   );
 }
@@ -283,7 +309,7 @@ function SignIn({ session }: { session: ReturnType<typeof useSession> }) {
   );
 }
 
-function AssetDetails(props: { asset: AssetPosition; nowMs: number; skewMs: number; onClose: () => void }) {
+function AssetDetails(props: { asset: AssetPosition; nowMs: number; skewMs: number; mayEdit: boolean; onClose: () => void }) {
   const a = props.asset;
   const [lon, lat] = drawPosition(a, props.nowMs, props.skewMs);
   const rows: [string, string][] = [
@@ -312,6 +338,117 @@ function AssetDetails(props: { asset: AssetPosition; nowMs: number; skewMs: numb
         ))}
       </dl>
       <p className="muted">Position is projected from the last fix along its heading.</p>
+      <DispatchPanel assetKey={a.asset_key} mayEdit={props.mayEdit} />
     </section>
+  );
+}
+
+/** The vehicle's dispatch state (status, driver, notes), editable by a signed-in dispatcher. */
+function DispatchPanel({ assetKey, mayEdit }: { assetKey: string; mayEdit: boolean }) {
+  const [stored, setStored] = useState<StoredAssetState | null | undefined>(undefined);
+  const [form, setForm] = useState({ status: "", driver: "", note: "" });
+  const [error, setError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    const ctl = new AbortController();
+    setStored(undefined);
+    authHeaders()
+      .then((h) => fetchAssetState(config.apiBase, assetKey, h, ctl.signal))
+      .then((s) => {
+        setStored(s);
+        setForm({ status: s?.state.status ?? "", driver: s?.state.driver ?? "", note: "" });
+      })
+      .catch((err: Error) => !ctl.signal.aborted && setError(err.message));
+    return () => ctl.abort();
+  }, [assetKey]);
+
+  const save = async () => {
+    const edit = editFrom(stored?.state ?? null, form);
+    if (Object.keys(edit).length === 0) return;
+    setSaving(true);
+    try {
+      const next = await editAssetState(config.apiBase, assetKey, edit, await authHeaders());
+      setStored(next);
+      setForm({ status: next.state.status ?? "", driver: next.state.driver ?? "", note: "" });
+      setError(null);
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  if (stored === undefined && !error) return <p className="muted">Loading dispatch state…</p>;
+  const st = stored?.state;
+  return (
+    <div className="dispatch" data-testid="dispatch">
+      <h3>Dispatch</h3>
+      {st ? (
+        <dl>
+          <div>
+            <dt>Status</dt>
+            <dd data-testid="dispatch-status">{st.status ?? "not set"}</dd>
+          </div>
+          <div>
+            <dt>Driver</dt>
+            <dd>{st.driver ?? "none"}</dd>
+          </div>
+          {st.cargo.length > 0 && (
+            <div>
+              <dt>Cargo</dt>
+              <dd>{st.cargo.join(", ")}</dd>
+            </div>
+          )}
+        </dl>
+      ) : (
+        <p className="muted">No dispatch state yet.</p>
+      )}
+      {st && st.notes.length > 0 && (
+        <ul className="notes" data-testid="dispatch-notes">
+          {st.notes.slice(-3).map((n, i) => (
+            <li key={i}>{n}</li>
+          ))}
+        </ul>
+      )}
+      {stored && Object.keys(stored.conflicts).length > 0 && (
+        <p className="status muted">Edited in two places at once: {Object.keys(stored.conflicts).join(", ")}.</p>
+      )}
+      {mayEdit ? (
+        <form
+          className="dispatch-form"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void save();
+          }}
+        >
+          <label>
+            Status
+            <select data-testid="dispatch-status-input" value={form.status} onChange={(e) => setForm({ ...form, status: e.target.value })}>
+              <option value="">(unchanged)</option>
+              {[...new Set([...STATUSES, ...(st?.status ? [st.status] : [])])].map((s) => (
+                <option key={s} value={s}>
+                  {s.replace(/_/g, " ")}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>
+            Driver
+            <input data-testid="dispatch-driver-input" value={form.driver} maxLength={80} onChange={(e) => setForm({ ...form, driver: e.target.value })} />
+          </label>
+          <label>
+            Note
+            <input data-testid="dispatch-note-input" value={form.note} maxLength={500} onChange={(e) => setForm({ ...form, note: e.target.value })} />
+          </label>
+          <button type="submit" data-testid="dispatch-save" disabled={saving || Object.keys(editFrom(st ?? null, form)).length === 0}>
+            {saving ? "Saving…" : "Save"}
+          </button>
+        </form>
+      ) : (
+        <p className="muted">Sign in to edit.</p>
+      )}
+      {error && <p className="status error">{error}</p>}
+    </div>
   );
 }

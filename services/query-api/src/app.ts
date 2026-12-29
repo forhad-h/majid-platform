@@ -20,7 +20,7 @@ export interface QueryApiOptions {
   /** Geofences and alerts (plan 09); without it those endpoints answer 503. */
   geofences?: GeofenceStore;
   /** Edge asset state (plan 12); without it the `/v1/assets/:key/state` endpoints answer 503. */
-  assetState?: Pick<PgEdgeSync, "state" | "sync">;
+  assetState?: Pick<PgEdgeSync, "state" | "sync" | "edit">;
   /** TimescaleDB history; without it the history endpoints answer 503. */
   history?: HistoryStore;
   /** Resolution of `telemetry.h3_cell` (H3_RESOLUTION), for H3 history queries. */
@@ -350,6 +350,36 @@ export function buildQueryApi(opts: QueryApiOptions): FastifyInstance {
       return await opts.assetState.sync(req.params.key, `console:${consoleId}`, parsed, changeActor(req));
     } catch (e) {
       if (e instanceof SyncRejected) return reply.code(422).send({ error: "invalid_changes", detail: e.message });
+      throw e;
+    }
+  });
+
+  // An online console's edit as plain fields (the map's dispatch panel): the server
+  // makes it a change by the console's own Automerge actor and merges it like a sync.
+  const StateEditBody = z
+    .object({
+      status: z.string().trim().min(1).max(40).optional(),
+      driver: z.string().trim().min(1).max(80).nullable().optional(),
+      odometer_km: z.number().min(0).max(10_000_000).optional(),
+      add_note: z.string().trim().min(1).max(500).optional(),
+      add_cargo: z.string().trim().min(1).max(100).optional(),
+      remove_cargo: z.string().trim().min(1).max(100).optional(),
+    })
+    .strict()
+    .refine((e) => Object.keys(e).length > 0, { message: "give at least one field to change" });
+  app.patch<{ Params: { key: string } }>("/v1/assets/:key/state", async (req, reply) => {
+    if (!opts.assetState) return reply.code(503).send({ error: "unavailable", detail: "asset state is not configured" });
+    if (!ASSET_KEY.test(req.params.key)) return reply.code(400).send({ error: "invalid_asset", detail: "asset key is source:external_id" });
+    const parsed = StateEditBody.safeParse(req.body);
+    if (!parsed.success) {
+      return reply.code(400).send({ error: "invalid_edit", detail: parsed.error.issues.map((i) => `${i.path.join(".") || "body"}: ${i.message}`).join("; ") });
+    }
+    const rawConsole = req.headers["x-console-id"];
+    const consoleId = typeof rawConsole === "string" && CONSOLE_ID.test(rawConsole) ? rawConsole : "map";
+    try {
+      return await opts.assetState.edit(req.params.key, consoleId, parsed.data, changeActor(req));
+    } catch (e) {
+      if (e instanceof SyncRejected) return reply.code(422).send({ error: "invalid_edit", detail: e.message });
       throw e;
     }
   });
