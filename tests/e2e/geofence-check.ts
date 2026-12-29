@@ -78,17 +78,40 @@ try {
   );
   console.log(`alert on the map: ${await line.jsonValue()}`);
 
-  // The dispatcher acknowledges that alert and edits the vehicle's dispatch state from the map.
-  const alertItem = page.locator('[data-testid="alerts"] li', { hasText: `entered ${mine.name}` }).first();
-  const alertId = await alertItem.getAttribute("data-alert-id");
-  const assetKey = await page.evaluate(
-    (id) => fetch(`/api/v1/alerts?limit=50`).then((r) => r.json()).then((b: { alerts: { id: string; asset_key: string }[] }) => b.alerts.find((a) => a.id === id)?.asset_key ?? null),
-    alertId,
-  );
-  await alertItem.locator('[data-testid="acknowledge-alert"]').click();
-  await page.waitForSelector(`[data-alert-id="${alertId}"] [data-testid="alert-acknowledged"]`, { timeout: 15_000 });
+  // The dispatcher acknowledges an alert for that geofence and edits a vehicle's
+  // dispatch state from the map. The map lists the newest 8 alerts and vans keep
+  // crossing the fence, so an item may leave the list between finding and clicking
+  // it: each step takes whichever item for this fence is on screen, and retries.
+  const mineItems = page.locator('[data-testid="alerts"] li', { hasText: `entered ${mine.name}` });
+  const alertAssetKey = (id: string) =>
+    page.evaluate(
+      (id) => fetch(`/api/v1/alerts?limit=200`).then((r) => r.json()).then((b: { alerts: { id: string; asset_key: string; acknowledged_at: string | null }[] }) => b.alerts.find((a) => a.id === id) ?? null),
+      id,
+    );
+  async function clickFirst(testId: string): Promise<string> {
+    for (let attempt = 0; attempt < 10; attempt++) {
+      const item = mineItems.filter({ has: page.locator(`[data-testid="${testId}"]`) }).first();
+      const id = await item.getAttribute("data-alert-id", { timeout: 15_000 });
+      try {
+        await page.locator(`[data-alert-id="${id}"] [data-testid="${testId}"]`).click({ timeout: 2_000 });
+        return id!;
+      } catch {
+        // gone from the list before the click; take the next one
+      }
+    }
+    throw new Error(`no ${testId} button stayed on the map long enough to click`);
+  }
+  const alertId = await clickFirst("acknowledge-alert");
+  const deadline = Date.now() + 15_000;
+  while (!(await alertAssetKey(alertId))?.acknowledged_at) {
+    const shown = await page.locator('[data-testid="alerts"] .status.error').textContent().catch(() => null);
+    if (shown) throw new Error(`acknowledging failed on the map: ${shown}`);
+    if (Date.now() > deadline) throw new Error(`alert ${alertId} was not acknowledged`);
+    await page.waitForTimeout(250);
+  }
   console.log(`acknowledged the alert ${alertId} on the map`);
-  await page.locator(`[data-alert-id="${alertId}"] [data-testid="alert-asset"]`).click();
+  const openedId = await clickFirst("alert-asset");
+  const assetKey = (await alertAssetKey(openedId))?.asset_key ?? null;
   await page.waitForSelector('[data-testid="dispatch-status-input"]', { timeout: 15_000 });
   const note = `checked by e2e ${Date.now().toString(36)}`;
   await page.selectOption('[data-testid="dispatch-status-input"]', "loading");
