@@ -1,6 +1,6 @@
-# Managed Kafka (MSK) and Redis (ElastiCache). TimescaleDB (needs the timescaledb,
-# postgis and h3 extensions, which RDS does not offer) and ClickHouse run as
-# Timescale Cloud / ClickHouse Cloud or in the cluster; see docs/adr/0014.
+# Managed Kafka (MSK) and Redis (ElastiCache). TimescaleDB (needs the timescaledb
+# and postgis extensions; RDS has no timescaledb) and ClickHouse run on EC2, in
+# databases.tf; see docs/adr/0014.
 
 resource "aws_security_group" "data" {
   name        = "${local.name}-data"

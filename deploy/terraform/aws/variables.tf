@@ -56,3 +56,45 @@ variable "redis_node_type" {
   type        = string
   default     = "cache.r7g.large"
 }
+
+variable "timescale_instance_type" {
+  description = "EC2 instance type for TimescaleDB (memory-optimized: hypertables and PostGIS indexes)."
+  type        = string
+  default     = "r7i.xlarge"
+}
+
+variable "timescale_volume_gb" {
+  description = "Data volume for TimescaleDB (raw telemetry is kept 30 days, see ADR 0008)."
+  type        = number
+  default     = 500
+}
+
+variable "timescale_postgres_major" {
+  description = "PostgreSQL major version for TimescaleDB, as in the dev stack."
+  type        = number
+  default     = 16
+}
+
+variable "clickhouse_instance_type" {
+  description = "EC2 instance type for ClickHouse."
+  type        = string
+  default     = "r7i.xlarge"
+}
+
+variable "clickhouse_volume_gb" {
+  description = "Data volume for ClickHouse (raw fixes and the rollups)."
+  type        = number
+  default     = 500
+}
+
+variable "clickhouse_version" {
+  description = "ClickHouse release line installed from its apt repository, as in the dev stack."
+  type        = string
+  default     = "24.8"
+}
+
+variable "store_snapshot_days" {
+  description = "Daily snapshots of the store volumes to keep."
+  type        = number
+  default     = 7
+}

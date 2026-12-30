@@ -16,3 +16,23 @@ output "redis_url" {
   description = "external.redisUrl in deploy/kustomize/overlays/prod/values.yaml."
   value       = "redis://${aws_elasticache_replication_group.this.primary_endpoint_address}:6379"
 }
+
+output "database_url" {
+  description = "DATABASE_URL for the Vault path, with PASSWORD standing for the stores secret's timescale_password."
+  value       = "postgres://majid:PASSWORD@${local.store_hosts["timescale"]}:5432/majid?sslmode=verify-full"
+}
+
+output "clickhouse_url" {
+  description = "external.clickhouseUrl; the password is the stores secret's clickhouse_password (CLICKHOUSE_PASSWORD)."
+  value       = "https://${local.store_hosts["clickhouse"]}:8443"
+}
+
+output "stores_secret_arn" {
+  description = "Secrets Manager secret with the store passwords (copy them into the Vault path)."
+  value       = aws_secretsmanager_secret.stores.arn
+}
+
+output "store_ca_cert" {
+  description = "The stores' CA certificate: external.storeCaCert, which services trust through NODE_EXTRA_CA_CERTS."
+  value       = tls_self_signed_cert.store_ca.cert_pem
+}

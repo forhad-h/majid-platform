@@ -1,0 +1,86 @@
+#!/bin/bash
+# TimescaleDB store, first boot (rendered by databases.tf; never applied yet).
+# PostgreSQL ${pg_major} with TimescaleDB and PostGIS, its data on the attached EBS
+# volume, TLS only, one login (majid) whose password comes from Secrets Manager.
+# Safe to run again (say over SSM, to install a renewed certificate).
+set -euo pipefail
+exec > >(tee -a /var/log/majid-store.log) 2>&1
+export DEBIAN_FRONTEND=noninteractive
+REGION="${region}"
+SECRET="${secret_arn}"
+VOLUME="${volume_id}"
+PG="${pg_major}"
+VPC_CIDR="${vpc_cidr}"
+DATA=/data/postgresql/$PG/main
+CONF=/etc/postgresql/$PG/main
+
+apt-get update -q
+apt-get install -y -q ca-certificates curl gnupg jq lsb-release unzip xfsprogs
+if ! command -v aws >/dev/null; then
+  curl -fsSL https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip -o /tmp/awscli.zip
+  unzip -q -o /tmp/awscli.zip -d /tmp && /tmp/aws/install --update
+fi
+secret() { aws secretsmanager get-secret-value --region "$REGION" --secret-id "$SECRET" --query SecretString --output text | jq -r ".$1"; }
+
+# The data volume: an NVMe disk whose serial is its volume id without the dash.
+serial=$(echo "$VOLUME" | tr -d -)
+dev=""
+for _ in $(seq 1 60); do
+  dev=$(lsblk -dpno NAME,SERIAL | awk -v s="$serial" '$2 == s { print $1 }')
+  [ -n "$dev" ] && break
+  sleep 5
+done
+[ -n "$dev" ] || { echo "data volume $VOLUME is not attached"; exit 1; }
+blkid "$dev" >/dev/null || mkfs.xfs -q "$dev"
+mkdir -p /data
+uuid=$(blkid -s UUID -o value "$dev")
+grep -q "$uuid" /etc/fstab || echo "UUID=$uuid /data xfs defaults,nofail,noatime 0 2" >> /etc/fstab
+mountpoint -q /data || mount /data
+
+# PostgreSQL from the PGDG repository, TimescaleDB from Timescale's.
+codename=$(lsb_release -cs)
+curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc | gpg --dearmor --yes -o /usr/share/keyrings/pgdg.gpg
+echo "deb [signed-by=/usr/share/keyrings/pgdg.gpg] https://apt.postgresql.org/pub/repos/apt $codename-pgdg main" > /etc/apt/sources.list.d/pgdg.list
+curl -fsSL https://packagecloud.io/timescale/timescaledb/gpgkey | gpg --dearmor --yes -o /usr/share/keyrings/timescaledb.gpg
+echo "deb [signed-by=/usr/share/keyrings/timescaledb.gpg] https://packagecloud.io/timescale/timescaledb/ubuntu/ $codename main" > /etc/apt/sources.list.d/timescaledb.list
+apt-get update -q
+apt-get install -y -q "postgresql-$PG" "postgresql-$PG-postgis-3" "timescaledb-2-postgresql-$PG" timescaledb-tools
+
+systemctl stop postgresql
+if [ ! -s "$DATA/PG_VERSION" ]; then
+  install -d -o postgres -g postgres -m 700 "$DATA"
+  sudo -u postgres "/usr/lib/postgresql/$PG/bin/initdb" -D "$DATA" --encoding=UTF8 --auth-local=peer --auth-host=scram-sha-256
+fi
+
+# Server certificate from the stores' CA, for timescale.<env>.internal.
+install -d -o postgres -g postgres -m 700 /etc/postgresql/majid
+secret timescale_cert > /etc/postgresql/majid/server.crt
+secret timescale_key > /etc/postgresql/majid/server.key
+chown postgres:postgres /etc/postgresql/majid/server.*
+chmod 600 /etc/postgresql/majid/server.key
+
+cat > "$CONF/conf.d/majid.conf" <<CONFIG
+data_directory = '$DATA'
+listen_addresses = '*'
+ssl = on
+ssl_cert_file = '/etc/postgresql/majid/server.crt'
+ssl_key_file = '/etc/postgresql/majid/server.key'
+ssl_min_protocol_version = 'TLSv1.2'
+password_encryption = 'scram-sha-256'
+shared_preload_libraries = 'timescaledb'
+CONFIG
+timescaledb-tune --quiet --yes --conf-path="$CONF/postgresql.conf" >/dev/null
+# The cluster nodes reach the store over TLS only; nothing else may connect.
+grep -q "majid-vpc" "$CONF/pg_hba.conf" || echo "hostssl majid majid $VPC_CIDR scram-sha-256 # majid-vpc" >> "$CONF/pg_hba.conf"
+systemctl enable --now postgresql
+
+# The majid login and database; the migrations create the tables (DATABASE_URL).
+password=$(secret timescale_password)
+sudo -u postgres psql -v ON_ERROR_STOP=1 -v pw="$password" <<'SQL'
+SELECT format('CREATE ROLE majid LOGIN PASSWORD %L', :'pw') WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'majid')
+UNION ALL
+SELECT format('ALTER ROLE majid PASSWORD %L', :'pw') WHERE EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'majid') \gexec
+SELECT 'CREATE DATABASE majid OWNER majid' WHERE NOT EXISTS (SELECT 1 FROM pg_database WHERE datname = 'majid') \gexec
+SQL
+sudo -u postgres psql -v ON_ERROR_STOP=1 -d majid -c "CREATE EXTENSION IF NOT EXISTS timescaledb" -c "CREATE EXTENSION IF NOT EXISTS postgis"
+echo "timescaledb store ready"

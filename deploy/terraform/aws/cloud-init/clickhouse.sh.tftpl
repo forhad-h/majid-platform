@@ -1,0 +1,93 @@
+#!/bin/bash
+# ClickHouse store, first boot (rendered by databases.tf; never applied yet).
+# ClickHouse ${version} from its apt repository, its data on the attached EBS
+# volume, HTTPS on 8443, one user (majid) whose password comes from Secrets Manager;
+# the default user answers on this machine only. Safe to run again.
+set -euo pipefail
+exec > >(tee -a /var/log/majid-store.log) 2>&1
+export DEBIAN_FRONTEND=noninteractive
+REGION="${region}"
+SECRET="${secret_arn}"
+VOLUME="${volume_id}"
+VERSION="${version}"
+
+apt-get update -q
+apt-get install -y -q apt-transport-https ca-certificates curl gnupg jq unzip xfsprogs
+if ! command -v aws >/dev/null; then
+  curl -fsSL https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip -o /tmp/awscli.zip
+  unzip -q -o /tmp/awscli.zip -d /tmp && /tmp/aws/install --update
+fi
+secret() { aws secretsmanager get-secret-value --region "$REGION" --secret-id "$SECRET" --query SecretString --output text | jq -r ".$1"; }
+
+# The data volume: an NVMe disk whose serial is its volume id without the dash.
+serial=$(echo "$VOLUME" | tr -d -)
+dev=""
+for _ in $(seq 1 60); do
+  dev=$(lsblk -dpno NAME,SERIAL | awk -v s="$serial" '$2 == s { print $1 }')
+  [ -n "$dev" ] && break
+  sleep 5
+done
+[ -n "$dev" ] || { echo "data volume $VOLUME is not attached"; exit 1; }
+blkid "$dev" >/dev/null || mkfs.xfs -q "$dev"
+mkdir -p /data
+uuid=$(blkid -s UUID -o value "$dev")
+grep -q "$uuid" /etc/fstab || echo "UUID=$uuid /data xfs defaults,nofail,noatime 0 2" >> /etc/fstab
+mountpoint -q /data || mount /data
+
+curl -fsSL https://packages.clickhouse.com/rpm/lts/repodata/repomd.xml.key | gpg --dearmor --yes -o /usr/share/keyrings/clickhouse-keyring.gpg
+echo "deb [signed-by=/usr/share/keyrings/clickhouse-keyring.gpg] https://packages.clickhouse.com/deb stable main" > /etc/apt/sources.list.d/clickhouse.list
+apt-get update -q
+pin=$(apt-cache madison clickhouse-server | awk -v v="$VERSION." 'index($3, v) == 1 { print $3; exit }')
+[ -n "$pin" ] || { echo "no ClickHouse $VERSION release in the repository"; exit 1; }
+apt-get install -y -q "clickhouse-server=$pin" "clickhouse-client=$pin" "clickhouse-common-static=$pin"
+
+install -d -o clickhouse -g clickhouse /data/clickhouse /data/clickhouse/tmp /data/clickhouse/user_files
+install -d -o clickhouse -g clickhouse -m 700 /etc/clickhouse-server/certs
+secret clickhouse_cert > /etc/clickhouse-server/certs/server.crt
+secret clickhouse_key > /etc/clickhouse-server/certs/server.key
+chown clickhouse:clickhouse /etc/clickhouse-server/certs/server.*
+chmod 600 /etc/clickhouse-server/certs/server.key
+
+cat > /etc/clickhouse-server/config.d/majid.xml <<'CONFIG'
+<clickhouse>
+  <path>/data/clickhouse/</path>
+  <tmp_path>/data/clickhouse/tmp/</tmp_path>
+  <user_files_path>/data/clickhouse/user_files/</user_files_path>
+  <listen_host>0.0.0.0</listen_host>
+  <https_port>8443</https_port>
+  <openSSL>
+    <server>
+      <certificateFile>/etc/clickhouse-server/certs/server.crt</certificateFile>
+      <privateKeyFile>/etc/clickhouse-server/certs/server.key</privateKeyFile>
+      <verificationMode>none</verificationMode>
+      <disableProtocols>sslv2,sslv3,tlsv1,tlsv1_1</disableProtocols>
+    </server>
+  </openSSL>
+</clickhouse>
+CONFIG
+
+hash=$(printf '%s' "$(secret clickhouse_password)" | sha256sum | cut -d' ' -f1)
+cat > /etc/clickhouse-server/users.d/majid.xml <<USERS
+<clickhouse>
+  <users>
+    <default>
+      <networks replace="replace"><ip>::1</ip><ip>127.0.0.1</ip></networks>
+    </default>
+    <majid>
+      <password_sha256_hex>$hash</password_sha256_hex>
+      <networks><ip>::/0</ip></networks>
+      <profile>default</profile>
+      <quota>default</quota>
+    </majid>
+  </users>
+</clickhouse>
+USERS
+chown clickhouse:clickhouse /etc/clickhouse-server/users.d/majid.xml
+chmod 600 /etc/clickhouse-server/users.d/majid.xml
+
+systemctl enable clickhouse-server
+systemctl restart clickhouse-server
+for _ in $(seq 1 60); do clickhouse-client -q "SELECT 1" >/dev/null 2>&1 && break; sleep 2; done
+# The setup job creates the tables (packages/analytics/src/cli/migrate.ts).
+clickhouse-client -q "CREATE DATABASE IF NOT EXISTS majid"
+echo "clickhouse store ready"

@@ -45,6 +45,10 @@ helm.sh/chart: {{ .Chart.Name }}-{{ .Chart.Version }}
       name: {{ include "majid.secretName" . }}
       key: MQTT_ADMIN_SECRET
 {{- end }}
+{{- if .Values.external.storeCaCert }}
+- name: NODE_EXTRA_CA_CERTS
+  value: /etc/majid/store-ca/ca.crt
+{{- end }}
 {{- with .Values.region.name }}
 - name: MAJID_REGION
   value: {{ . | quote }}
@@ -104,5 +108,24 @@ vault.hashicorp.com/agent-inject-template-env: |
 {{- range $k, $v := .Values.secrets.vault.annotations }}
 {{ $k }}: {{ $v | quote }}
 {{- end }}
+{{- end }}
+{{- end -}}
+
+{{/* The external stores' CA (external.storeCaCert), mounted where NODE_EXTRA_CA_CERTS points. */}}
+{{- define "majid.storeCaMount" -}}
+{{- if .Values.external.storeCaCert }}
+volumeMounts:
+  - name: store-ca
+    mountPath: /etc/majid/store-ca
+    readOnly: true
+{{- end }}
+{{- end -}}
+
+{{- define "majid.storeCaVolume" -}}
+{{- if .Values.external.storeCaCert }}
+volumes:
+  - name: store-ca
+    configMap:
+      name: {{ .Release.Name }}-store-ca
 {{- end }}
 {{- end -}}

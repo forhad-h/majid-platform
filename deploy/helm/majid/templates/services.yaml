@@ -38,11 +38,13 @@ spec:
           imagePullPolicy: {{ $root.Values.image.pullPolicy }}
           {{- include "majid.run" (dict "root" $root "script" "packages/db/src/cli/wait.ts") | nindent 10 }}
           env: {{- include "majid.env" $root | nindent 12 }}
+          {{- include "majid.storeCaMount" $root | nindent 10 }}
         - name: wait-for-topics
           image: {{ include "majid.image" $root }}
           imagePullPolicy: {{ $root.Values.image.pullPolicy }}
           {{- include "majid.run" (dict "root" $root "script" "packages/kafka/src/cli/wait-topics.ts") | nindent 10 }}
           env: {{- include "majid.env" $root | nindent 12 }}
+          {{- include "majid.storeCaMount" $root | nindent 10 }}
       containers:
         - name: {{ $name }}
           image: {{ include "majid.image" $root }}
@@ -80,6 +82,8 @@ spec:
             periodSeconds: 10
           {{- end }}
           resources: {{- toYaml ($svc.resources | default $root.Values.resources) | nindent 12 }}
+          {{- include "majid.storeCaMount" $root | nindent 10 }}
+      {{- include "majid.storeCaVolume" $root | nindent 6 }}
 {{- if $svc.port }}
 ---
 apiVersion: v1
