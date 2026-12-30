@@ -6,7 +6,7 @@ import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { MqttClient } from "mqtt";
-import { PgDeviceRegistry } from "@majid/devices";
+import { PgDeviceRegistry, certFingerprint } from "@majid/devices";
 import { listAudit } from "@majid/db";
 import { EmqxAdmin, RevocationWatch } from "../../services/mqtt-bridge/src/revocation.ts";
 import { MQTTS_URL, MQTT_URL, connectOnce, connectRetrying, startTestAuth, type TestAuth } from "./mqtt-auth-helper.ts";
@@ -100,6 +100,19 @@ describe("MQTT device sign-in", () => {
     // And it can't come back.
     expect(await connectOnce(MQTTS_URL, tls(id))).toBe(135);
     await van.endAsync(true);
+  });
+
+  it("takes a pinned device only with the pinned certificate", async () => {
+    const id = `it-mq-${run}-pin`;
+    execFileSync("scripts/dev-pki.sh", ["device", id]);
+    const der = readFileSync(`${pki}/devices/${id}.crt`, "utf8");
+    const registry = new PgDeviceRegistry(signIn.pool, 0);
+    const base = { device_id: id, source: "fleet-mqtt", external_id: id, asset_type: "vehicle", rate_limit_rps: null };
+    await registry.upsert({ ...base, cert_fingerprint: certFingerprint(der) });
+    expect(await connectOnce(MQTTS_URL, tls(id))).toBeNull();
+    // Another certificate the CA signed with the same name is not the pinned one.
+    await registry.upsert({ ...base, cert_fingerprint: "AB".repeat(32) });
+    expect(await connectOnce(MQTTS_URL, tls(id))).toBe(135);
   });
 
   it("counts what it decided", () => {

@@ -23,6 +23,18 @@ export interface DeviceRegistry {
   get(deviceId: string): Promise<Device | null>;
 }
 
+/** Normalizes a SHA-256 certificate fingerprint: hex, upper case, no colons or spaces. */
+export function normalizeFingerprint(fp: string): string {
+  return fp.replace(/[\s:]/g, "").toUpperCase();
+}
+
+/** The SHA-256 fingerprint of a certificate given as base64 DER (or PEM), as `AB:CD:...`. */
+export function certFingerprint(cert: string): string {
+  const der = Buffer.from(cert.replace(/-----(BEGIN|END) CERTIFICATE-----/g, "").replace(/\s+/g, ""), "base64");
+  const hex = createHash("sha256").update(der).digest("hex").toUpperCase();
+  return hex.match(/.{2}/g)!.join(":");
+}
+
 /** What the audit log keeps of a device: its identity and policy, and a digest of its key. */
 function auditDetails(d: Device): Record<string, unknown> {
   return {
@@ -49,16 +61,25 @@ export class PgDeviceRegistry implements DeviceRegistry {
   ) {}
 
   async get(deviceId: string): Promise<Device | null> {
-    const hit = this.cache.get(deviceId);
+    return this.cached(`id\u0000${deviceId}`, "device_id = $1", [deviceId]);
+  }
+
+  /** The device that sends as `externalId` for this source (the MQTT bridge knows only the topic's vehicle id). */
+  async forAsset(source: string, externalId: string): Promise<Device | null> {
+    return this.cached(`asset\u0000${source}\u0000${externalId}`, "source = $1 AND external_id = $2", [source, externalId]);
+  }
+
+  private async cached(key: string, where: string, params: string[]): Promise<Device | null> {
+    const hit = this.cache.get(key);
     if (hit && hit.until > this.now()) return hit.device;
     const r = await this.pool.query<Device>(
       `SELECT device_id, source, external_id, asset_type, status, cert_fingerprint, rate_limit_rps, public_key
-       FROM devices WHERE device_id = $1`,
-      [deviceId],
+       FROM devices WHERE ${where}`,
+      params,
     );
     const device = r.rows[0] ?? null;
     if (this.cache.size > 100_000) this.cache.clear();
-    this.cache.set(deviceId, { device, until: this.now() + this.cacheMs });
+    this.cache.set(key, { device, until: this.now() + this.cacheMs });
     return device;
   }
 
@@ -98,7 +119,7 @@ export class PgDeviceRegistry implements DeviceRegistry {
       });
       return saved;
     });
-    this.cache.delete(d.device_id);
+    this.cache.clear(); // changes are rare; entries are keyed by id and by asset
     return device;
   }
 
@@ -119,7 +140,7 @@ export class PgDeviceRegistry implements DeviceRegistry {
       ]);
       return true;
     });
-    this.cache.delete(deviceId);
+    this.cache.clear();
     return changed;
   }
 
