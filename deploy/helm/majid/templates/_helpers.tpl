@@ -30,6 +30,21 @@ helm.sh/chart: {{ .Chart.Name }}-{{ .Chart.Version }}
   value: {{ ternary (printf "http://%s-clickhouse:8123" .Release.Name) .Values.external.clickhouseUrl .Values.infra.enabled | quote }}
 - name: MQTT_URL
   value: {{ ternary (printf "mqtt://%s-emqx:1883" .Release.Name) .Values.external.mqttUrl (and .Values.infra.enabled .Values.infra.emqx.enabled) | quote }}
+{{- if and .Values.infra.enabled .Values.infra.emqx.enabled .Values.infra.emqx.adminApi (not .Values.secrets.vault.enabled) }}
+{{- /* The bridge disconnects revoked devices through the in-cluster broker's REST API. */}}
+- name: MQTT_ADMIN_URL
+  value: {{ printf "http://%s-emqx:18083" .Release.Name | quote }}
+- name: MQTT_ADMIN_KEY
+  valueFrom:
+    secretKeyRef:
+      name: {{ include "majid.secretName" . }}
+      key: MQTT_ADMIN_KEY
+- name: MQTT_ADMIN_SECRET
+  valueFrom:
+    secretKeyRef:
+      name: {{ include "majid.secretName" . }}
+      key: MQTT_ADMIN_SECRET
+{{- end }}
 {{- with .Values.region.name }}
 - name: MAJID_REGION
   value: {{ . | quote }}

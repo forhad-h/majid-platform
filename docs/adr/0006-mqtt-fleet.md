@@ -100,8 +100,8 @@ The REST API takes an API key with the administrator role: `MQTT_ADMIN_URL`,
 `MQTT_ADMIN_KEY` and `MQTT_ADMIN_SECRET`. The dev broker loads its key from
 `infra/emqx/dev-api-keys.txt` (public, dev only), and the bridge uses it by default
 outside production; in production the watch is off until `MQTT_ADMIN_URL` is set,
-and then the key and secret must be too. The Helm chart's dev EMQX has no mTLS
-listener for devices yet, so the chart doesn't wire the watch.
+and then the key and secret must be too. The Helm chart wires the watch to its
+in-cluster broker (see ADR 0014's update of 2026-12-30).
 
 The integration test connects a device over mTLS, revokes it, and checks that the
 watch closes its connection, logs it, and that it can't come back.
