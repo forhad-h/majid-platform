@@ -4,12 +4,14 @@
  * fix, and checks in OpenObserve that
  *   1. one trace holds the gateway request, the Kafka publish and the writer's store span,
  *   2. the gateway's and writer's metrics arrived,
- *   3. TimescaleDB's container logs arrived through the Collector.
+ *   3. TimescaleDB's container logs arrived through the Collector,
+ *   4. the gateway's own log lines arrived as OTLP logs (serviceLogger), with
+ *      severity, which the app-log alerts read.
  * Exits non-zero with the reason if any of them never shows up.
  */
 import { createIdempotentProducer, createKafka, ensureTopics, type Consumer } from "@majid/kafka";
 import { createPool, migrate } from "@majid/db";
-import { startServiceTelemetry } from "@majid/telemetry";
+import { flushLogs, serviceLogger, startServiceTelemetry } from "@majid/telemetry";
 import { buildGateway } from "../services/ingest-gateway/src/app.ts";
 import { MemoryIdempotencyStore } from "../services/ingest-gateway/src/idempotency.ts";
 import { TelemetryWriter } from "../services/telemetry-writer/src/consumer.ts";
@@ -80,7 +82,8 @@ const joined = new Promise<void>((r) => {
 });
 await writer.start();
 await joined;
-const gateway = buildGateway({ producer, idempotency: new MemoryIdempotencyStore(60_000) });
+const log = serviceLogger("obs-smoke", { ...process.env, OTEL_EXPORTER_OTLP_ENDPOINT: OTLP, OTEL_TRACES_EXPORTER: "otlp" });
+const gateway = buildGateway({ producer, idempotency: new MemoryIdempotencyStore(60_000), logger: log });
 
 try {
   const r = await gateway.inject({
@@ -140,6 +143,18 @@ try {
     deadline,
   );
   ok("TimescaleDB container logs");
+  log.info({ source: SOURCE }, "observability smoke: a log line from the service");
+  await flushLogs();
+  const lines = await waitFor(
+    "the service's own log lines",
+    async () => {
+      const hits = await search("logs", `SELECT severity, body, trace_id FROM "default" WHERE service_name = 'majid-obs-smoke'`);
+      return hits.some((h) => h.severity === "INFO") ? hits : null;
+    },
+    deadline,
+  );
+  const traced = lines.filter((h) => h.trace_id === traceId).length;
+  ok(`service log lines as OTLP logs (${lines.length}, ${traced} on the fix's trace)`);
 } finally {
   await gateway.close();
   await writer.stop();

@@ -86,7 +86,9 @@ Three alerts read them (imported with the shared importer, `make obs-alerts`):
 - `majid-mqtt-fixes-refused`: the bridge refused 10 or more fixes in 15 minutes for
   failing the device checks (signature, revoked device); they are in `telemetry.dlq`.
 
-`npm run obs:alert-check` now fires two rules end to end: a TimescaleDB error line
+`npm run obs:smoke` checks that the gateway's own log lines arrive (one on the fix's
+trace), which also gives the logs stream its `severity` field before the alerts are
+imported. `npm run obs:alert-check` now fires two rules end to end: a TimescaleDB error line
 fires `majid-database-errors`, and six ERROR lines from a service's logger fire
 `majid-app-errors`. A production webhook for the alerts is still to be set up.
 
