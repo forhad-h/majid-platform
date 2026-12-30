@@ -1,3 +1,4 @@
+import { regionFromEnv } from "@majid/kafka";
 import { createPool } from "@majid/db";
 import { flushLogs, serviceLogger, startServiceTelemetry } from "@majid/telemetry";
 import { PgEdgeSync } from "@majid/edge-sync";
@@ -11,6 +12,8 @@ import { PgHistoryStore } from "./history.ts";
 import { PgLatestPositionStore, RedisLatestPositionStore, type LatestPositionStore } from "./store.ts";
 
 // First: spans and metrics (OTLP to the Collector when OTEL_EXPORTER_OTLP_ENDPOINT is set).
+const regionSettings = regionFromEnv();
+const multiRegion = regionSettings && regionSettings.regions.length > 1 ? regionSettings.region : undefined;
 const telemetry = startServiceTelemetry("majid-query-api");
 
 const port = Number(process.env.QUERY_API_PORT ?? 8090);
@@ -36,7 +39,8 @@ const app = buildQueryApi({
   store,
   history: new PgHistoryStore(pool),
   geofences: new PgGeofenceStore(pool),
-  assetState: new PgEdgeSync(pool),
+  // With several regions, vehicle state changes also go out for the others to merge.
+  assetState: new PgEdgeSync(pool, { region: multiRegion }),
   // ClickHouse (CLICKHOUSE_URL, default :8123); when it is down only the analytics endpoints answer 503.
   analytics: (() => {
     const ch = clickHouseFromEnv();

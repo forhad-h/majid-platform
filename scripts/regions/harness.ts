@@ -15,6 +15,7 @@ import { createKafka, ensureTopics, registerTelemetrySchema, schemaRegistryFromE
 import { importSigningKey } from "bayt-al-hikma/signing";
 import { sourceRegionOf } from "bayt-al-hikma/failover";
 import { PgDeviceRegistry } from "@majid/devices";
+import { PgEdgeSync, type AssetStateDoc, type StateEdit } from "@majid/edge-sync";
 import { EdgeAgent } from "../../services/edge-agent/src/agent.ts";
 import { FixBuffer } from "../../services/edge-agent/src/buffer.ts";
 import { failoverSender, gatewayPool } from "../../services/edge-agent/src/transport.ts";
@@ -25,11 +26,16 @@ const ROOT = resolve(import.meta.dirname, "../..");
 export const COMPOSE_FILE = join(ROOT, "infra/compose/docker-compose.regions.yml");
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-export type Service = "gateway" | "writer";
+export type Service = "gateway" | "writer" | "relay" | "mirror";
 const ENTRY: Record<Service, string> = {
   gateway: "services/ingest-gateway/src/main.ts",
   writer: "services/telemetry-writer/src/main.ts",
+  // The outbox relay publishes this region's vehicle state changes; the state
+  // mirror merges the other regions' copies (plan 16, vehicle state).
+  relay: "services/outbox-relay/src/main.ts",
+  mirror: "services/state-mirror/src/main.ts",
 };
+const SERVICES = Object.keys(ENTRY) as Service[];
 
 export interface DeviceFiles {
   deviceId: string;
@@ -169,6 +175,8 @@ export class RegionStack {
           GATEWAY_TLS_DIR: this.pki,
           GATEWAY_PROBE_MS: "1000",
           WRITER_GROUP_ID: `majid-writer-${region}`,
+          STATE_MIRROR_GROUP_ID: `majid-state-mirror-${region}`,
+          OUTBOX_TRANSACTIONAL_ID: `majid-outbox-relay-${region}`,
           LOG_LEVEL: "warn",
           KAFKA_LOG_LEVEL: process.env.KAFKA_LOG_LEVEL ?? "warn",
           TELEMETRY_ENCODING: "protobuf",
@@ -201,6 +209,8 @@ export class RegionStack {
 
   async startRegion(region: Region): Promise<void> {
     this.start(region, "writer");
+    this.start(region, "relay");
+    this.start(region, "mirror");
     this.start(region, "gateway");
     await this.waitGatewayReady(region);
   }
@@ -246,7 +256,7 @@ export class RegionStack {
   async killRegion(region: Region): Promise<void> {
     this.down.add(region);
     compose("kill", `redpanda-${region}`, `mm2-${region}`);
-    await Promise.all([this.stop(region, "gateway"), this.stop(region, "writer")]);
+    await Promise.all(SERVICES.map((svc) => this.stop(region, svc)));
   }
 
   /** Brings a killed region back: broker and MirrorMaker 2, then its services. */
@@ -280,6 +290,16 @@ export class RegionStack {
   async storedTimes(region: Region, source: string): Promise<Set<number>> {
     const r = await this.db(region).query<{ ms: string }>("SELECT floor(extract(epoch FROM ts) * 1000) AS ms FROM telemetry WHERE source = $1", [source]);
     return new Set(r.rows.map((x) => Number(x.ms)));
+  }
+
+  /** Edits an asset's vehicle state in one region, as a dispatcher's console there would. */
+  async editState(region: Region, assetKey: string, edit: StateEdit): Promise<void> {
+    await new PgEdgeSync(this.db(region), { region }).edit(assetKey, `regions-demo-${region}`, edit, { actor: `regions-demo@${region}` });
+  }
+
+  /** An asset's vehicle state as one region holds it, or null. */
+  async vehicleState(region: Region, assetKey: string): Promise<AssetStateDoc | null> {
+    return (await new PgEdgeSync(this.db(region)).state(assetKey))?.state ?? null;
   }
 
   /** Fixes stored in a region's database for one source. */

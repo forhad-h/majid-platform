@@ -52,6 +52,11 @@ services:
       # production broker does.
       - --set
       - redpanda.write_caching_default=false
+      # The outbox relay publishes vehicle state in transactions. Redpanda's default
+      # of 50 transaction coordinator partitions doesn't fit beside the regional
+      # topics in 700 MB, and then no transaction can start.
+      - --set
+      - redpanda.transaction_coordinator_partitions=4
     ports: ["19192:19192", "18181:18181"]
     volumes: [region-a:/var/lib/redpanda/data]
     networks: [region-a, wan]
@@ -76,6 +81,11 @@ services:
       # production broker does.
       - --set
       - redpanda.write_caching_default=false
+      # The outbox relay publishes vehicle state in transactions. Redpanda's default
+      # of 50 transaction coordinator partitions doesn't fit beside the regional
+      # topics in 700 MB, and then no transaction can start.
+      - --set
+      - redpanda.transaction_coordinator_partitions=4
     ports: ["19292:19292", "18281:18281"]
     volumes: [region-b:/var/lib/redpanda/data]
     networks: [region-b, wan]
@@ -100,6 +110,11 @@ services:
       # production broker does.
       - --set
       - redpanda.write_caching_default=false
+      # The outbox relay publishes vehicle state in transactions. Redpanda's default
+      # of 50 transaction coordinator partitions doesn't fit beside the regional
+      # topics in 700 MB, and then no transaction can start.
+      - --set
+      - redpanda.transaction_coordinator_partitions=4
     ports: ["19392:19392", "18381:18381"]
     volumes: [region-c:/var/lib/redpanda/data]
     networks: [region-c, wan]

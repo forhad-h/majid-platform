@@ -12,6 +12,8 @@ import { MemoryIdempotencyStore, RedisIdempotencyStore, type IdempotencyStore } 
 import { RedisRateLimiter } from "./rate-limit.ts";
 
 // First: spans and metrics (OTLP to the Collector when OTEL_EXPORTER_OTLP_ENDPOINT is set).
+const regionSettings = regionFromEnv();
+const multiRegion = regionSettings && regionSettings.regions.length > 1 ? regionSettings.region : undefined;
 const telemetry = startServiceTelemetry("majid-ingest-gateway");
 
 const config = loadConfig();
@@ -67,7 +69,7 @@ const app = buildGateway({
   logger: serviceLogger("ingest-gateway"),
   rateLimiter: redis && config.rateLimitRps > 0 ? new RedisRateLimiter(redis) : undefined,
   rateLimitRps: config.rateLimitRps,
-  edgeSync: pool && edgeSyncOn ? new PgEdgeSync(pool) : undefined,
+  edgeSync: pool && edgeSyncOn ? new PgEdgeSync(pool, { region: multiRegion }) : undefined,
   // mTLS: only clients with a certificate from the device CA get past the handshake,
   // and only registered, active devices get past the gateway.
   ...(config.tls && pool

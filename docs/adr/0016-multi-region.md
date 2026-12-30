@@ -28,8 +28,8 @@ CI); the chart takes the same settings for real clusters.
    set, the writer, the position cache and the analytics sink read the local topic
    and every copy (`telemetryTopics()`), so every region stores and shows the whole
    fleet. The alert engine reads only the local topic, so one fix raises its alerts
-   once, in the region that took it. The outbox (geofence and device changes) and
-   edge state sync stay regional for now.
+   once, in the region that took it. Geofence and device changes (`state.changes`)
+   stay regional for now; vehicle state is shared (decision 9).
 4. **Duplicates are harmless.** A batch whose answer was lost just before a
    failover can be accepted by two regions (each keeps its own idempotency keys).
    Telemetry is stored once per (asset, time), so the copy is dropped on insert.
@@ -58,6 +58,21 @@ CI); the chart takes the same settings for real clusters.
 8. **Chart.** `region.name` and `region.all` set the region variables for every
    service; `region.mirror` runs MirrorMaker 2 with the shared properties file
    (`deploy/helm/majid/values-region-example.yaml`).
+9. **Vehicle state is shared (2026-12-30).** Each asset's vehicle state is an
+   Automerge document (ADR 0012). When a merge adds changes from this region's
+   own clients (a van's sync or a dispatcher's edit), `PgEdgeSync` writes those
+   changes to the outbox for `vehicle.state` in the same transaction, keyed by
+   asset; the outbox relay publishes them exactly once. MirrorMaker 2 copies
+   `vehicle.state` with `telemetry.raw`, and each region's `state-mirror` service
+   merges the other regions' copies (`remoteVehicleStateTopics()`) with
+   `applyRemote`. Merging is idempotent, so a record delivered twice changes
+   nothing, and a merged copy is never published again, so nothing loops; an edit
+   made while a region is down reaches it from the copies kept in the other
+   regions when it returns. Merged copies appear in `edge_sync_log` as
+   `region:<name>`, so the replay tool still rebuilds the same document. The
+   regions demo edits the van's state in region a before the outage and in region b
+   during it, and checks that all three regions end with both edits. The chart runs
+   it as `services.state-mirror` (off unless enabled, as in the region example).
 
 ## Consequences
 
@@ -73,8 +88,10 @@ CI); the chart takes the same settings for real clusters.
 - Each region runs its own schema registry. Records carry the publishing region's
   schema id, and readers decode Protobuf without asking the registry, so this works
   today; a shared or replicated registry is still a gap.
-- Geofences, devices and dispatcher state are written per region. A device must be
-  registered in every region it may fail over to (the demo does this); replicating
-  `state.changes` is the next step.
+- Geofences and devices are written per region. A device must be registered in
+  every region it may fail over to (the demo does this); replicating
+  `state.changes` is the next step. Vehicle state converges everywhere, usually
+  within a second of the edit; two regions editing the same field at once end with
+  one value in every region, and the other kept as a conflict (ADR 0012).
 - The Terraform describes one region; three regions in AWS (MSK in each, Route 53
   failover) need the cloud account and were not built.

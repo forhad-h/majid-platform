@@ -1,5 +1,6 @@
 import * as A from "@automerge/automerge";
-import { appendAudit, withTransaction, type Pool, type PoolClient } from "@majid/db";
+import { Topics } from "@majid/contracts";
+import { appendAudit, enqueueOutbox, stateChange, withTransaction, type Pool, type PoolClient } from "@majid/db";
 import { LamportClock, changesSince, decodeChanges, encodeChanges, mergeChanges, stableJson } from "bayt-al-hikma/crdt";
 import { actorFor, conflictsIn, newAssetDoc, type AssetStateDoc } from "./doc.ts";
 
@@ -85,9 +86,51 @@ export function applyEdit(d: AssetStateDoc, edit: StateEdit): void {
 /** Thrown for a sync the server refuses (bad changes): the caller answers 422. */
 export class SyncRejected extends Error {}
 
+/** What a region publishes on `vehicle.state` when its document of an asset gains changes. */
+export interface VehicleStateChange {
+  asset_key: string;
+  /** The region that merged them (and published them). */
+  region: string;
+  /** Automerge changes, base64. */
+  changes: string[];
+  heads: string[];
+}
+
+export interface EdgeSyncOptions {
+  /**
+   * With several regions: this region's name. Every merge that adds changes then
+   * also writes them to the outbox for `vehicle.state`, in the same transaction,
+   * for the other regions to merge (`applyRemote`).
+   */
+  region?: string;
+}
+
 /** Server side of edge sync: one Automerge document per asset in `asset_state`. */
 export class PgEdgeSync {
-  constructor(private readonly pool: Pool) {}
+  constructor(
+    private readonly pool: Pool,
+    private readonly options: EdgeSyncOptions = {},
+  ) {}
+
+  /**
+   * Merges changes another region published. Automerge drops what this document
+   * already has, so a copy that arrives twice, or changes both regions took from
+   * the same vehicle, change nothing. Nothing is published again: each region
+   * publishes only what it merged from its own clients, so copies never loop.
+   * Returns how many changes were new here.
+   */
+  async applyRemote(event: VehicleStateChange): Promise<number> {
+    let incoming: Uint8Array[];
+    try {
+      incoming = decodeChanges(event.changes);
+    } catch (e) {
+      throw new SyncRejected((e as Error).message);
+    }
+    return withTransaction(this.pool, async (client) => {
+      const r = await this.merge(client, event.asset_key, `region:${event.region}`, incoming, 0, undefined, false);
+      return r.added;
+    });
+  }
 
   /**
    * Merges an edge's changes. With `audit` (the dispatch console's syncs, not the
@@ -148,7 +191,8 @@ export class PgEdgeSync {
     incoming: Uint8Array[],
     edgeLamport: number,
     audit?: { actor: string; details?: Record<string, unknown> },
-  ): Promise<{ doc: A.Doc<AssetStateDoc>; lamport: number }> {
+    publish = true,
+  ): Promise<{ doc: A.Doc<AssetStateDoc>; lamport: number; added: number }> {
     const current = await this.lockDoc(client, assetKey);
     let doc = current.doc;
     const before = A.getHeads(doc);
@@ -185,8 +229,12 @@ export class PgEdgeSync {
           details: { ...audit.details, edge: deviceId, changes: added.length, heads_after: after, conflicts: Object.keys(conflicts) },
         });
       }
+      if (publish && this.options.region) {
+        const event: VehicleStateChange = { asset_key: assetKey, region: this.options.region, changes: encodeChanges(added), heads: after };
+        await enqueueOutbox(client, [stateChange(Topics.VehicleState, "asset_state.changed", assetKey, event)]);
+      }
     }
-    return { doc, lamport };
+    return { doc, lamport, added: added.length };
   }
 
   async state(assetKey: string): Promise<StoredState | null> {

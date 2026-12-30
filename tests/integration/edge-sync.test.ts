@@ -10,8 +10,8 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { FastifyInstance } from "fastify";
-import { createPool, listAudit, migrate, type Pool } from "@majid/db";
-import { PgEdgeSync, type SyncResponse } from "@majid/edge-sync";
+import { createPool, listAudit, migrate, type Pool, type StateChange } from "@majid/db";
+import { PgEdgeSync, SyncRejected, type SyncResponse, type VehicleStateChange } from "@majid/edge-sync";
 import { replayAsset } from "../../packages/edge-sync/src/replay.ts";
 import { buildGateway } from "../../services/ingest-gateway/src/app.ts";
 import { buildQueryApi } from "../../services/query-api/src/app.ts";
@@ -207,5 +207,59 @@ describe("the dispatch console's edits", () => {
 
     expect((await api.inject({ method: "PATCH", url: `/v1/assets/${ASSET}/state`, payload: {} })).statusCode).toBe(400);
     expect((await api.inject({ method: "PATCH", url: `/v1/assets/${ASSET}/state`, payload: { colour: "red" } })).statusCode).toBe(400);
+  });
+});
+
+describe("regions share vehicle state (plan 16)", () => {
+  // One database stands in for two regions: each "region" keeps its own document
+  // of the van under its own key, and the outbox row is what MirrorMaker 2 would copy.
+  const IN_A = `${SOURCE}:van-in-a`;
+  const IN_B = `${SOURCE}:van-in-b`;
+  const published = async (key: string): Promise<VehicleStateChange[]> => {
+    const r = await pool.query<{ payload: string }>("SELECT payload FROM outbox WHERE topic = 'vehicle.state' AND msg_key = $1 ORDER BY id", [key]);
+    return r.rows.map((row) => (JSON.parse(row.payload) as StateChange<VehicleStateChange>).data);
+  };
+
+  afterAll(async () => {
+    await pool.query("DELETE FROM outbox WHERE topic = 'vehicle.state' AND msg_key LIKE $1", [`${SOURCE}:%`]);
+  });
+
+  it("publishes a region's edits and merges another region's, once, without sending them back", async () => {
+    const a = new PgEdgeSync(pool, { region: "a" });
+    const b = new PgEdgeSync(pool, { region: "b" });
+    await a.edit(IN_A, "dispatch-a", { driver: "Lina", add_note: "set in a" }, { actor: "dispatcher.a" });
+    const [fromA] = await published(IN_A);
+    expect(fromA).toMatchObject({ asset_key: IN_A, region: "a" });
+    expect(fromA!.changes.length).toBeGreaterThan(0);
+
+    // Region b merges a's change into its document; a second copy changes nothing.
+    expect(await b.applyRemote({ ...fromA!, asset_key: IN_B })).toBeGreaterThan(0);
+    expect(await b.applyRemote({ ...fromA!, asset_key: IN_B })).toBe(0);
+    expect((await b.state(IN_B))!.state).toMatchObject({ driver: "Lina", notes: ["set in a"] });
+    expect(await published(IN_B)).toEqual([]);
+
+    // b's own edit goes out and a merges it: both end with the same document.
+    await b.edit(IN_B, "dispatch-b", { add_note: "set in b" }, { actor: "dispatcher.b" });
+    const fromB = await published(IN_B);
+    expect(fromB).toHaveLength(1);
+    expect(await a.applyRemote({ ...fromB[0]!, asset_key: IN_A })).toBeGreaterThan(0);
+    const [stateA, stateB] = [(await a.state(IN_A))!, (await b.state(IN_B))!];
+    expect(stateA.state).toEqual(stateB.state);
+    expect(stateA.heads).toEqual(stateB.heads);
+    expect(stateA.state.notes).toEqual(["set in a", "set in b"]);
+    expect(await published(IN_A)).toHaveLength(1);
+
+    const log = await pool.query<{ edge_device_id: string }>("SELECT edge_device_id FROM edge_sync_log WHERE asset_key = $1 ORDER BY seq", [IN_A]);
+    expect(log.rows.map((r) => r.edge_device_id)).toEqual(["console:dispatch-a", "region:b"]);
+  });
+
+  it("refuses changes that don't decode", async () => {
+    await expect(new PgEdgeSync(pool).applyRemote({ asset_key: IN_A, region: "b", changes: ["@@@"], heads: [] })).rejects.toBeInstanceOf(SyncRejected);
+  });
+
+  it("publishes nothing with one region", async () => {
+    const key = `${SOURCE}:van-one-region`;
+    await new PgEdgeSync(pool).edit(key, "dispatch", { status: "parked" }, { actor: "dispatcher" });
+    expect(await published(key)).toEqual([]);
   });
 });
