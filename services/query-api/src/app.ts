@@ -1,5 +1,5 @@
-import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest, type FastifyServerOptions } from "fastify";
-import { instrumentFastify } from "@majid/telemetry";
+import Fastify, { type FastifyBaseLogger, type FastifyInstance, type FastifyReply, type FastifyRequest, type FastifyServerOptions } from "fastify";
+import { instrumentFastify, fastifyLogging } from "@majid/telemetry";
 import { parseSyncRequest, SyncRejected, type PgEdgeSync } from "@majid/edge-sync";
 import { z } from "zod";
 import { cellToChildren } from "bayt-al-hikma/h3";
@@ -27,7 +27,8 @@ export interface QueryApiOptions {
   storedH3Resolution?: number;
   /** Most assets one response may hold; the map asks for fewer when zoomed out. */
   maxLimit?: number;
-  logger?: FastifyServerOptions["logger"];
+  /** Logger options, or a logger from `serviceLogger` (its lines also go to the Collector). */
+  logger?: FastifyServerOptions["logger"] | FastifyBaseLogger;
   /** Origins allowed to call the API from a browser. The dev map uses Vite's proxy instead. */
   corsOrigins?: string[];
   /** Sign-in (auth.ts); default off. */
@@ -47,7 +48,7 @@ const HOUR_MS = 3_600_000;
 const isoTime = z.iso.datetime({ offset: true }).transform((s) => new Date(s));
 
 export function buildQueryApi(opts: QueryApiOptions): FastifyInstance {
-  const app = Fastify({ logger: opts.logger ?? false });
+  const app = Fastify({ ...fastifyLogging(opts.logger) });
   instrumentFastify(app, "@majid/query-api");
   const maxLimit = opts.maxLimit ?? 5000;
   const now = opts.now ?? (() => new Date());

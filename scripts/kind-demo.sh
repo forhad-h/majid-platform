@@ -90,11 +90,14 @@ mqtt_device_check() {
       const mqtt = require('mqtt');
       const b = (v) => Buffer.from(process.env[v], 'base64');
       const c = mqtt.connect('mqtts://$RELEASE-emqx:8883', { ca: b('CA'), cert: b('CERT'), key: b('KEY'), servername: 'localhost',
-        clientId: '$id-1', protocolVersion: 5, reconnectPeriod: 0, connectTimeout: 15000 });
-      c.on('connect', () => { console.log('connected');
+        clientId: '$id-1', protocolVersion: 5, reconnectPeriod: 2000, reconnectOnConnackError: true, connectTimeout: 15000 });
+      // The broker may still be reaching the bridge's sign-in service just after the
+      // install, so a refusal before the first connection is retried.
+      let up = false;
+      c.on('connect', () => { if (up) return; up = true; console.log('connected');
         setInterval(() => c.publish('fleet/$id/telemetry', JSON.stringify({ lat: 47.38, lon: 8.53, ts: new Date().toISOString() }), { qos: 1 }), 1000); });
-      c.on('error', (e) => { console.log('error ' + e.message); process.exit(3); });
-      c.on('close', () => { console.log('closed'); process.exit(0); });
+      c.on('error', (e) => console.log('error ' + e.message));
+      c.on('close', () => { if (up) { console.log('closed'); process.exit(0); } });
       setTimeout(() => process.exit(4), 120000);" >/dev/null
   for _ in $(seq 1 60); do kubectl logs mqtt-van 2>/dev/null | grep -q connected && break; sleep 2; done
   kubectl logs mqtt-van 2>/dev/null | grep -q connected || { kubectl logs mqtt-van >&2 || true; fail "a registered device could not connect to the device listener"; }

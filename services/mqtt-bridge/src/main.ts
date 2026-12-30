@@ -1,4 +1,4 @@
-import { pino } from "pino";
+import { flushLogs, serviceLogger } from "@majid/telemetry";
 import { createPool } from "@majid/db";
 import { PgDeviceRegistry } from "@majid/devices";
 import { createIdempotentProducer, createKafka, telemetryEncoderFromEnv } from "@majid/kafka";
@@ -8,7 +8,7 @@ import { loadConfig } from "./config.ts";
 import { connectBridge } from "./connect.ts";
 import { EmqxAdmin, RevocationWatch } from "./revocation.ts";
 
-const log = pino({ name: "mqtt-bridge" });
+const log = serviceLogger("mqtt-bridge");
 const config = loadConfig();
 const { encoding, schemaId, encode } = await telemetryEncoderFromEnv();
 
@@ -59,6 +59,7 @@ async function shutdown(signal: string) {
   await producer.disconnect().catch(() => undefined);
   authServer?.close();
   await pool?.end().catch(() => undefined);
+  await flushLogs();
   process.exit(0);
 }
 process.once("SIGINT", () => void shutdown("SIGINT"));

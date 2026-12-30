@@ -1,4 +1,4 @@
-import { pino } from "pino";
+import { serviceLogger } from "@majid/telemetry";
 import { createIdempotentProducer, createKafka, telemetryEncoderFromEnv } from "@majid/kafka";
 import { readFile } from "node:fs/promises";
 import {
@@ -11,7 +11,7 @@ import {
 import { loadConfig } from "./config.ts";
 import { OpenSkyPoller, type StatesSource } from "./poller.ts";
 
-const log = pino({ name: "opensky-adapter" });
+const log = serviceLogger("opensky-adapter");
 const config = loadConfig();
 
 let source: StatesSource;
