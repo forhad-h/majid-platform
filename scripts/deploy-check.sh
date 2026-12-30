@@ -18,7 +18,7 @@ helm template majid deploy/helm/majid --set infra.emqx.enabled=true --set infra.
 helm template majid deploy/helm/majid -f deploy/kustomize/overlays/prod/values.yaml | conform -
 # With the stores' CA from Terraform (external.storeCaCert), mounted in every pod.
 helm template majid deploy/helm/majid -f deploy/kustomize/overlays/prod/values.yaml \
-  --set-file external.storeCaCert=deploy/helm/majid/ci/store-ca-example.pem | conform -
+  --set-file external.storeCaCert=deploy/helm/majid/ci/store-ca-example.crt | conform -
 helm template majid deploy/helm/majid -f deploy/kustomize/overlays/prod/values.yaml -f deploy/helm/majid/values-region-example.yaml | conform -
 for overlay in dev prod; do
   kubectl kustomize --enable-helm deploy/kustomize/overlays/$overlay | conform -
