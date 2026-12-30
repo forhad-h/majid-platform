@@ -2,7 +2,17 @@ import { cellToBigInt, type H3Cell } from "bayt-al-hikma/h3";
 import { coveringFor, type IndexedGeofence } from "bayt-al-hikma/geofence";
 import type { GeoJsonPolygon } from "bayt-al-hikma/geo";
 import { Topics } from "@majid/contracts";
-import { appendAudit, enqueueOutbox, stateChange, withTransaction, type Pool, type Queryable } from "@majid/db";
+import {
+  appendAudit,
+  claimRemoteChange,
+  enqueueOutbox,
+  stateChange,
+  withTransaction,
+  type Pool,
+  type Queryable,
+  type RemoteApplyResult,
+  type StateChange,
+} from "@majid/db";
 import { DEFAULT_RULES, type AlertEvent, type GeofenceRules } from "./alerts.ts";
 
 export interface Geofence {
@@ -284,6 +294,61 @@ export class PgGeofenceStore implements GeofenceStore {
         }),
       ]);
       return true;
+    });
+  }
+
+  /**
+   * Applies a geofence change another region made (its `state.changes` event, copied
+   * here), when it is newer than what this region last made or applied for that
+   * geofence; an older one is dropped ("stale"). Nothing goes back into the outbox,
+   * so copies never loop. The audit log records it with the region as the actor. The
+   * row's updated_at is set to now, so the alert engine reloads its index.
+   */
+  async applyRemote(change: StateChange<Partial<Geofence>>, origin: string): Promise<RemoteApplyResult> {
+    const id = change.entity_id.startsWith("geofence:") ? change.entity_id.slice("geofence:".length) : "";
+    if (!UUID.test(id)) throw new Error(`not a geofence change: ${change.entity_id}`);
+    const deleted = change.type === "geofence.deleted";
+    return withTransaction(this.pool, async (client) => {
+      if (!(await claimRemoteChange(client, change.entity_id, { at: change.at, origin }, deleted))) return "stale";
+      const by = { actor: `region:${origin}`, details: { replicated_from: origin, version: change.at } };
+      if (deleted) {
+        await client.query("UPDATE alerts SET geofence_id = NULL WHERE geofence_id = $1", [id]);
+        const r = await client.query<{ name: string }>("DELETE FROM geofences WHERE id = $1 RETURNING name", [id]);
+        if (r.rows[0]) {
+          await appendAudit(client, { ...by, action: "geofence.deleted", resourceType: "geofence", resourceId: id, details: { ...by.details, name: r.rows[0].name } });
+        }
+        return "applied";
+      }
+      const g = change.data;
+      if (!g.polygon || typeof g.name !== "string") throw new Error(`geofence change ${change.entity_id} has no polygon or name`);
+      const covering = coveringFor(g.polygon);
+      const r = await client.query<{ inserted: boolean }>(
+        `INSERT INTO geofences (id, name, description, geom, rules, active, covering_resolution, covering_cells, created_at, updated_at)
+         VALUES ($1, $2, $3, ST_SetSRID(ST_GeomFromGeoJSON($4), 4326), $5, $6, $7, $8::bigint[], COALESCE($9::timestamptz, NOW()), NOW())
+         ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, description = EXCLUDED.description, geom = EXCLUDED.geom,
+           rules = EXCLUDED.rules, active = EXCLUDED.active, covering_resolution = EXCLUDED.covering_resolution,
+           covering_cells = EXCLUDED.covering_cells, updated_at = NOW()
+         RETURNING (xmax = 0) AS inserted`,
+        [
+          id,
+          g.name,
+          g.description ?? null,
+          JSON.stringify(g.polygon),
+          JSON.stringify({ ...DEFAULT_RULES, ...g.rules }),
+          g.active ?? true,
+          covering.resolution,
+          covering.cells.map((c) => cellToBigInt(c).toString()),
+          g.created_at ?? null,
+        ],
+      );
+      await appendAudit(client, {
+        ...by,
+        action: r.rows[0]!.inserted ? "geofence.created" : "geofence.updated",
+        resourceType: "geofence",
+        resourceId: id,
+        details: { ...by.details, name: g.name, active: g.active ?? true, rules: g.rules, cells: covering.cells.length },
+      });
+      return "applied";
     });
   }
 

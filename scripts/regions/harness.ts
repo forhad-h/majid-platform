@@ -14,7 +14,8 @@ import { createPool, migrate, type Pool } from "@majid/db";
 import { createKafka, ensureTopics, registerTelemetrySchema, schemaRegistryFromEnv, telemetryTopics, topicLayout, type Consumer } from "@majid/kafka";
 import { importSigningKey } from "bayt-al-hikma/signing";
 import { sourceRegionOf } from "bayt-al-hikma/failover";
-import { PgDeviceRegistry } from "@majid/devices";
+import { PgDeviceRegistry, type Device } from "@majid/devices";
+import { PgGeofenceStore } from "@majid/geofences";
 import { PgEdgeSync, type AssetStateDoc, type StateEdit } from "@majid/edge-sync";
 import { EdgeAgent } from "../../services/edge-agent/src/agent.ts";
 import { FixBuffer } from "../../services/edge-agent/src/buffer.ts";
@@ -300,6 +301,51 @@ export class RegionStack {
   /** An asset's vehicle state as one region holds it, or null. */
   async vehicleState(region: Region, assetKey: string): Promise<AssetStateDoc | null> {
     return (await new PgEdgeSync(this.db(region)).state(assetKey))?.state ?? null;
+  }
+
+  /**
+   * Runs a geofence or device change as a service of `region` would make it: the
+   * region's name goes into the change's version (read from MAJID_REGION).
+   */
+  private async inRegion<T>(region: Region, fn: () => Promise<T>): Promise<T> {
+    const before = process.env.MAJID_REGION;
+    process.env.MAJID_REGION = region;
+    try {
+      return await fn();
+    } finally {
+      if (before === undefined) delete process.env.MAJID_REGION;
+      else process.env.MAJID_REGION = before;
+    }
+  }
+
+  /** Draws a geofence in one region, as a dispatcher there would; returns its id. */
+  async createGeofence(region: Region, name: string, lon: number, lat: number): Promise<string> {
+    const d = 0.01;
+    const polygon = { type: "Polygon" as const, coordinates: [[[lon, lat], [lon + d, lat], [lon + d, lat + d], [lon, lat + d], [lon, lat]]] as [number, number][][] };
+    return (await this.inRegion(region, () => new PgGeofenceStore(this.db(region)).create({ name, polygon }, { actor: `regions-demo@${region}` }))).id;
+  }
+
+  async renameGeofence(region: Region, id: string, name: string): Promise<void> {
+    await this.inRegion(region, () => new PgGeofenceStore(this.db(region)).update(id, { name }, { actor: `regions-demo@${region}` }));
+  }
+
+  async geofenceName(region: Region, id: string): Promise<string | null> {
+    return (await new PgGeofenceStore(this.db(region)).get(id))?.name ?? null;
+  }
+
+  /** Registers a device in one region only; the others get it from that region. */
+  async registerIn(region: Region, deviceId: string, source: string): Promise<void> {
+    await this.inRegion(region, () =>
+      new PgDeviceRegistry(this.db(region), 0).upsert({ device_id: deviceId, source, external_id: deviceId, asset_type: "vehicle", cert_fingerprint: null, rate_limit_rps: null }),
+    );
+  }
+
+  async setDeviceStatus(region: Region, deviceId: string, status: Device["status"]): Promise<void> {
+    await this.inRegion(region, () => new PgDeviceRegistry(this.db(region), 0).setStatus(deviceId, status));
+  }
+
+  async deviceStatus(region: Region, deviceId: string): Promise<Device["status"] | null> {
+    return (await new PgDeviceRegistry(this.db(region), 0).get(deviceId))?.status ?? null;
   }
 
   /** Fixes stored in a region's database for one source. */

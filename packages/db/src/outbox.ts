@@ -1,6 +1,7 @@
 import type pg from "pg";
 import type { OutboxRecord, OutboxStore } from "bayt-al-hikma/outbox";
 import { injectTraceContext } from "bayt-al-hikma/telemetry";
+import { localRegion, recordLocalChange, REPLICATED_TOPIC } from "./replication.ts";
 
 /** Anything that runs a query: a pool, or a client inside a transaction. */
 export type Queryable = Pick<pg.Pool | pg.PoolClient, "query">;
@@ -36,6 +37,7 @@ export async function withTransaction<T>(pool: pg.Pool, fn: (client: pg.PoolClie
  */
 export async function enqueueOutbox(db: Queryable, messages: readonly OutboxMessage[]): Promise<void> {
   if (messages.length === 0) return;
+  messages = await Promise.all(messages.map((m) => versioned(db, m)));
   await db.query(
     `INSERT INTO outbox (topic, msg_key, payload, headers)
      SELECT * FROM unnest($1::text[], $2::text[], $3::text[], $4::jsonb[])`,
@@ -96,8 +98,24 @@ export class PgOutboxStore implements OutboxStore {
 export interface StateChange<T = unknown> {
   type: string;
   entity_id: string;
+  /** The change's version: when it was made... */
   at: string;
+  /** ...and by which region (empty with one region). Other regions apply it when it is newer. */
+  region?: string;
   data: T;
+}
+
+/**
+ * A record change on `state.changes` gets its version here, in the writing
+ * transaction: the event says when and where it was made, and this region
+ * remembers it, so a stale copy from another region is not applied over it.
+ */
+async function versioned(db: Queryable, m: OutboxMessage): Promise<OutboxMessage> {
+  const change = m.payload as Partial<StateChange> | null;
+  if (m.topic !== REPLICATED_TOPIC || !change || typeof change !== "object" || typeof change.entity_id !== "string" || typeof change.type !== "string") return m;
+  const region = localRegion();
+  const at = await recordLocalChange(db, change.entity_id, region, change.type.endsWith(".deleted"), change.at ? new Date(change.at) : new Date());
+  return { ...m, payload: { ...change, at: at.toISOString(), region } };
 }
 
 export function stateChange<T>(topic: string, type: string, entityId: string, data: T, now = new Date()): OutboxMessage {

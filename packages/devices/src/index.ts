@@ -5,7 +5,17 @@
  */
 import { Topics } from "@majid/contracts";
 import { createHash } from "node:crypto";
-import { appendAudit, enqueueOutbox, stateChange, withTransaction, type Pool } from "@majid/db";
+import {
+  appendAudit,
+  claimRemoteChange,
+  enqueueOutbox,
+  ReplicationConflict,
+  stateChange,
+  withTransaction,
+  type Pool,
+  type RemoteApplyResult,
+  type StateChange,
+} from "@majid/db";
 
 export interface Device {
   device_id: string;
@@ -142,6 +152,70 @@ export class PgDeviceRegistry implements DeviceRegistry {
     });
     this.cache.clear();
     return changed;
+  }
+
+  /**
+   * Applies a device change another region made (registration, update, revocation),
+   * when it is newer than what this region last made or applied for that device;
+   * an older one is dropped ("stale"). Nothing goes back into the outbox. A
+   * revocation sets updated_at, so the MQTT bridge here disconnects the device too.
+   * A device whose source and vehicle id belong to another device here can't be
+   * applied: that throws ReplicationConflict.
+   */
+  async applyRemote(change: StateChange<Partial<Device>>, origin: string): Promise<RemoteApplyResult> {
+    const deviceId = change.entity_id.startsWith("device:") ? change.entity_id.slice("device:".length) : "";
+    if (!deviceId) throw new Error(`not a device change: ${change.entity_id}`);
+    const actor = `region:${origin}`;
+    const replicated = { replicated_from: origin, version: change.at };
+    const result = await withTransaction(this.pool, async (client): Promise<RemoteApplyResult> => {
+      if (!(await claimRemoteChange(client, change.entity_id, { at: change.at, origin }, false))) return "stale";
+      const d = change.data;
+      if (change.type === "device.status_changed") {
+        if (d.status !== "active" && d.status !== "revoked") throw new Error(`device change ${change.entity_id} has no status`);
+        const before = await client.query<{ status: Device["status"] }>("SELECT status FROM devices WHERE device_id = $1 FOR UPDATE", [deviceId]);
+        if (!before.rows[0]) return "applied"; // its registration hasn't reached this region; that copy carries the status
+        await client.query("UPDATE devices SET status = $2, updated_at = NOW() WHERE device_id = $1", [deviceId, d.status]);
+        await appendAudit(client, {
+          actor,
+          action: d.status === "revoked" ? "device.revoked" : "device.reactivated",
+          resourceType: "device",
+          resourceId: deviceId,
+          details: { ...replicated, status: d.status, previous_status: before.rows[0].status },
+        });
+        return "applied";
+      }
+      if (change.type !== "device.upserted") throw new Error(`not a device change type: ${change.type}`);
+      if (!d.source || !d.external_id || !d.asset_type) throw new Error(`device change ${change.entity_id} is incomplete`);
+      const before = await client.query<{ status: Device["status"] }>("SELECT status FROM devices WHERE device_id = $1 FOR UPDATE", [deviceId]);
+      let saved: Device;
+      try {
+        const r = await client.query<Device>(
+          `INSERT INTO devices (device_id, source, external_id, asset_type, status, cert_fingerprint, rate_limit_rps, public_key)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+           ON CONFLICT (device_id) DO UPDATE SET source = EXCLUDED.source, external_id = EXCLUDED.external_id,
+             asset_type = EXCLUDED.asset_type, status = EXCLUDED.status, cert_fingerprint = EXCLUDED.cert_fingerprint,
+             rate_limit_rps = EXCLUDED.rate_limit_rps, public_key = EXCLUDED.public_key, updated_at = NOW()
+           RETURNING device_id, source, external_id, asset_type, status, cert_fingerprint, rate_limit_rps, public_key`,
+          [deviceId, d.source, d.external_id, d.asset_type, d.status ?? "active", d.cert_fingerprint ?? null, d.rate_limit_rps ?? null, d.public_key ?? null],
+        );
+        saved = r.rows[0]!;
+      } catch (e) {
+        if ((e as { code?: string }).code === "23505") {
+          throw new ReplicationConflict(`device ${deviceId}: ${d.source}:${d.external_id} belongs to another device in this region`);
+        }
+        throw e;
+      }
+      await appendAudit(client, {
+        actor,
+        action: before.rows[0] ? "device.updated" : "device.registered",
+        resourceType: "device",
+        resourceId: deviceId,
+        details: { ...auditDetails(saved), ...replicated },
+      });
+      return "applied";
+    });
+    if (result === "applied") this.cache.clear();
+    return result;
   }
 
   /** Devices that are not active and changed after `since` (oldest first), for disconnecting them. */

@@ -8,7 +8,8 @@
  * Checks: failover in under 60 seconds, no fix lost in any region, the agent back
  * on region a, nothing left in its buffer, and a vehicle state edit made in region
  * a before the outage and one made in region b during it in every region's
- * document. Writes .tmp/regions/report.json.
+ * document, and a geofence and a device made in region a and changed in region b
+ * during the outage, the same in every region. Writes .tmp/regions/report.json.
  *
  *   make regions-up && make regions-demo
  */
@@ -48,6 +49,12 @@ await sleep(STEADY_MS);
 const assetKey = `${device.source}:${device.deviceId}`;
 await stack.editState("a", assetKey, { driver: "Lina", status: "en_route" });
 say("vehicle state edited in region a (driver, status)");
+// Geofences and devices: a dispatcher in region a draws a depot, and a spare van is
+// registered in region a only.
+const fenceId = await stack.createGeofence("a", `Depot ${run}`, 8.54, 47.37);
+const spare = `van-spare-${run}`;
+await stack.registerIn("a", spare, device.source);
+say("geofence drawn and spare van registered in region a");
 
 // Region a goes away.
 const killAt = Date.now();
@@ -64,6 +71,11 @@ say(rtoMs === null ? "no region took over within 60 s" : `region ${firstElsewher
 // While a is down, a dispatcher in region b adds a note.
 await stack.editState("b", assetKey, { add_note: "rerouted while region a was down" });
 say("vehicle state edited in region b (note)");
+// Region b renames the depot and revokes the spare van, while a is down.
+await waitFor("the depot and the spare van in region b", async () => (await stack.geofenceName("b", fenceId)) !== null && (await stack.deviceStatus("b", spare)) === "active", 30_000, 250);
+await stack.renameGeofence("b", fenceId, `Depot ${run} (north gate)`);
+await stack.setDeviceStatus("b", spare, "revoked");
+say("geofence renamed and spare van revoked in region b");
 await sleep(OUTAGE_MS);
 
 // Region a comes back.
@@ -100,6 +112,19 @@ const stateConverged = await waitFor(
 );
 const stateMs = Date.now() - stateStart;
 
+// Every region ends up with b's rename and b's revocation.
+const records: Record<string, { geofence: string | null; spare: string | null }> = {};
+const recordsOk = (r: { geofence: string | null; spare: string | null } | undefined) => r?.geofence === `Depot ${run} (north gate)` && r.spare === "revoked";
+await waitFor(
+  "the geofence and the spare van in every region",
+  async () => {
+    for (const r of REGIONS) records[r] = { geofence: await stack.geofenceName(r, fenceId), spare: await stack.deviceStatus(r, spare) };
+    return REGIONS.every((r) => recordsOk(records[r]));
+  },
+  60_000,
+  500,
+).catch(() => {});
+
 const lags = observer.copyLagsMs();
 const published: Record<string, number> = {};
 for (const list of observer.seen.values()) for (const from of new Set(list.map((s) => s.from))) published[from] = (published[from] ?? 0) + 1;
@@ -109,6 +134,11 @@ const checks = [
   ...REGIONS.map((r) => ({ name: `region ${r} stores every fix`, ok: stored[r] === recorded, detail: `${stored[r]} of ${recorded}` })),
   { name: "agent back on region a", ok: backOnA !== undefined, detail: backOnA ? `${backOnA.at - restoreAt} ms after the restore began` : "never" },
   { name: "agent buffer empty", ok: driver.buffer.pending() === 0, detail: `${driver.buffer.pending()} left` },
+  ...REGIONS.map((r) => ({
+    name: `region ${r} has the renamed geofence and the revoked van`,
+    ok: recordsOk(records[r]),
+    detail: `geofence ${JSON.stringify(records[r]?.geofence ?? null)}, spare van ${records[r]?.spare ?? "missing"}`,
+  })),
   ...REGIONS.map((r) => {
     const st = stateByRegion[r] as Awaited<ReturnType<typeof stack.vehicleState>>;
     return {
@@ -136,6 +166,7 @@ const report = {
   missing,
   converged_ms: convergedMs,
   vehicle_state: { converged: stateConverged, ms: stateMs, by_region: stateByRegion },
+  records: { geofence: fenceId, spare_van: spare, by_region: records },
   checks,
   pass: checks.every((c) => c.ok),
 };

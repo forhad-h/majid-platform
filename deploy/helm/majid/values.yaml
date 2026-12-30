@@ -67,8 +67,8 @@ networkPolicy:
 # a name, this release is one region: its writer, position cache and analytics sink
 # read every region's telemetry (the local topic and the copies), and its alert
 # engine only the local one. `mirror` runs MirrorMaker 2, which pulls the other
-# regions' telemetry.raw and vehicle.state into this region's Kafka, and
-# services.state-mirror merges the vehicle state. Example: values-region-example.yaml.
+# regions' telemetry.raw, vehicle.state and state.changes into this region's
+# Kafka, and services.state-mirror applies the vehicle state, geofences and devices. Example: values-region-example.yaml.
 region:
   name: ""
   # Every region's name, this one included, e.g. [eu, us, ap].
@@ -176,9 +176,9 @@ services:
     main: services/analytics-sink/src/main.ts
     env: {}
   state-mirror:
-    # With several regions (region.name and region.mirror): merges the vehicle state
-    # the other regions published (their vehicle.state, copied by MirrorMaker 2)
-    # into this region's documents.
+    # With several regions (region.name and region.mirror): applies what the other
+    # regions published (their vehicle.state and state.changes, copied by
+    # MirrorMaker 2): vehicle state, geofences and devices.
     enabled: false
     replicas: 1
     main: services/state-mirror/src/main.ts
