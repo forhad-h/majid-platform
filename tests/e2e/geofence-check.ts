@@ -110,15 +110,37 @@ try {
     }
     throw new Error(`no ${testId} button stayed on the map long enough to click`);
   }
-  const alertId = await clickFirst("acknowledge-alert");
-  const deadline = Date.now() + 15_000;
-  while (!(await alertAssetKey(alertId))?.acknowledged_at) {
-    const shown = await page.locator('[data-testid="alerts"] .status.error').textContent().catch(() => null);
-    if (shown) throw new Error(`acknowledging failed on the map: ${shown}`);
-    if (Date.now() > deadline) throw new Error(`alert ${alertId} was not acknowledged`);
-    await page.waitForTimeout(250);
+  // An alert of this geofence acknowledged since `since`, by anyone (only this check acknowledges here).
+  const acknowledgedSince = async (since: Date) => {
+    const pool = createPool(undefined, 1);
+    try {
+      const r = await pool.query<{ id: string }>(
+        "SELECT id FROM alerts WHERE geofence_id = $1 AND acknowledged_at >= $2 ORDER BY acknowledged_at LIMIT 1",
+        [mine.id, since],
+      );
+      return r.rows[0]?.id ?? null;
+    } finally {
+      await pool.end();
+    }
+  };
+  // New alerts keep arriving at the top of the list, so the row under the pointer can
+  // change between finding the button and the click landing: the click may
+  // acknowledge a neighbouring alert of this fence, or none. So check for any alert of
+  // this fence acknowledged since the click, and click again if none was.
+  let acknowledged: string | null = null;
+  for (let attempt = 0; attempt < 3 && !acknowledged; attempt++) {
+    const since = new Date(Date.now() - 2_000);
+    const clicked = await clickFirst("acknowledge-alert");
+    const deadline = Date.now() + 10_000;
+    while (!(acknowledged = await acknowledgedSince(since)) && Date.now() < deadline) {
+      const shown = await page.locator('[data-testid="alerts"] .status.error').textContent().catch(() => null);
+      if (shown) throw new Error(`acknowledging failed on the map: ${shown}`);
+      await page.waitForTimeout(250);
+    }
+    if (!acknowledged) console.log(`clicked Acknowledge on ${clicked}, but no alert of this fence was acknowledged; clicking again`);
   }
-  console.log(`acknowledged the alert ${alertId} on the map`);
+  if (!acknowledged) throw new Error("no alert of this geofence was acknowledged after three clicks");
+  console.log(`acknowledged the alert ${acknowledged} on the map`);
   const openedId = await clickFirst("alert-asset");
   const assetKey = (await alertAssetKey(openedId))?.asset_key ?? null;
   await page.waitForSelector('[data-testid="dispatch-status-input"]', { timeout: 15_000 });
@@ -129,7 +151,7 @@ try {
   await page.waitForFunction(() => document.querySelector('[data-testid="dispatch-status"]')?.textContent === "loading", null, { timeout: 15_000 });
   console.log(`set ${assetKey} to loading with a note from the map`);
   editedAsset = assetKey;
-  acknowledgedAlert = alertId;
+  acknowledgedAlert = acknowledged;
   await page.waitForTimeout(500);
   await page.screenshot({ path: `${out}/geofence.png` });
 
