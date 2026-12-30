@@ -99,8 +99,8 @@ mqtt_device_check() {
       c.on('error', (e) => console.log('error ' + e.message));
       c.on('close', () => { if (up) { console.log('closed'); process.exit(0); } });
       setTimeout(() => process.exit(4), 120000);" >/dev/null
-  for _ in $(seq 1 60); do kubectl logs mqtt-van 2>/dev/null | grep -q connected && break; sleep 2; done
-  kubectl logs mqtt-van 2>/dev/null | grep -q connected || { kubectl logs mqtt-van >&2 || true; fail "a registered device could not connect to the device listener"; }
+  for _ in $(seq 1 60); do grep -q '^connected' <<<"$(kubectl logs mqtt-van 2>/dev/null)" && break; sleep 2; done
+  grep -q '^connected' <<<"$(kubectl logs mqtt-van 2>/dev/null)" || { kubectl logs mqtt-van >&2 || true; fail "a registered device could not connect to the device listener"; }
   ok "MQTT: a registered device connected to the broker's device listener with its certificate"
   for _ in $(seq 1 30); do
     curl -fsS "localhost:18090/v1/assets/latest?bbox=8.5,47.3,8.6,47.4" | grep -q "\"asset_key\":\"fleet-mqtt:$id\"" && break
@@ -110,11 +110,18 @@ mqtt_device_check() {
   ok "MQTT: its fix went through the bridge to the query API"
   local revoked_at=$SECONDS
   devices revoke "$id" --actor kind-demo >/dev/null || fail "could not revoke $id"
-  for _ in $(seq 1 30); do kubectl logs mqtt-van 2>/dev/null | grep -q closed && break; sleep 1; done
-  kubectl logs mqtt-van 2>/dev/null | grep -q closed || fail "the revoked device stayed connected"
-  # The bridge writes the audit row just after closing the connection.
-  for _ in $(seq 1 10); do devices audit "$id" | grep -q device.disconnected && break; sleep 1; done
-  devices audit "$id" | grep -q device.disconnected || fail "the audit log has no device.disconnected for $id"
+  for _ in $(seq 1 30); do grep -q '^closed' <<<"$(kubectl logs mqtt-van 2>/dev/null)" && break; sleep 1; done
+  grep -q '^closed' <<<"$(kubectl logs mqtt-van 2>/dev/null)" || fail "the revoked device stayed connected"
+  # The bridge writes the audit row just after closing the connection. (Read the
+  # whole output first: grep -q would close the pipe on kubectl mid-write.)
+  local audit=""
+  for _ in $(seq 1 10); do
+    audit=$(devices audit "$id" 2>&1 || true)
+    grep -q device.disconnected <<<"$audit" && break
+    sleep 1
+  done
+  grep -q device.disconnected <<<"$audit" || { echo "$audit" >&2; fail "the audit log has no device.disconnected for $id"; }
+  grep -q "audit chain verifies" <<<"$audit" || { echo "$audit" >&2; fail "the audit chain does not verify"; }
   ok "MQTT: revoked while connected, the bridge disconnected it after $((SECONDS - revoked_at)) s (audit: device.disconnected)"
   kubectl delete pod mqtt-van --wait=false >/dev/null
 }
