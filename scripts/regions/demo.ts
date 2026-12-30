@@ -6,7 +6,9 @@
  * it, and every region ends up with every fix.
  *
  * Checks: failover in under 60 seconds, no fix lost in any region, the agent back
- * on region a, nothing left in its buffer. Writes .tmp/regions/report.json.
+ * on region a, nothing left in its buffer, and a vehicle state edit made in region
+ * a before the outage and one made in region b during it in every region's
+ * document. Writes .tmp/regions/report.json.
  *
  *   make regions-up && make regions-demo
  */
@@ -42,6 +44,11 @@ const driver = new AgentDriver(stack, device, REGIONS, { onSwitch: say }).start(
 say(`edge agent recording every 200 ms, uploading to ${driver.regions.current().name}`);
 await sleep(STEADY_MS);
 
+// Vehicle state: a dispatcher in region a sets the van's driver before the outage.
+const assetKey = `${device.source}:${device.deviceId}`;
+await stack.editState("a", assetKey, { driver: "Lina", status: "en_route" });
+say("vehicle state edited in region a (driver, status)");
+
 // Region a goes away.
 const killAt = Date.now();
 const acceptedByA = [...driver.accepted].filter(([, a]) => a.region === "a").map(([id]) => id);
@@ -54,6 +61,9 @@ await waitFor("another region accepting fixes", () => driver.firstAck(killAt, (a
 const firstElsewhere = driver.firstAck(killAt, (a) => a.region !== "a");
 const rtoMs = firstElsewhere ? firstElsewhere.at - killAt : null;
 say(rtoMs === null ? "no region took over within 60 s" : `region ${firstElsewhere!.region} took over after ${rtoMs} ms`);
+// While a is down, a dispatcher in region b adds a note.
+await stack.editState("b", assetKey, { add_note: "rerouted while region a was down" });
+say("vehicle state edited in region b (note)");
 await sleep(OUTAGE_MS);
 
 // Region a comes back.
@@ -71,6 +81,25 @@ const { stored, ms: convergedMs, ok: converged } = await converge(stack, device.
 // Name what a region is missing: who accepted each lost fix and when, relative to the kill.
 const missing = converged ? {} : await missingFixes(stack, driver, killAt);
 
+// Every region ends up with both edits: a's from before the outage, b's from during it.
+const stateStart = Date.now();
+const stateOk = (st: Awaited<ReturnType<typeof stack.vehicleState>>) =>
+  st?.driver === "Lina" && st.status === "en_route" && st.notes.includes("rerouted while region a was down");
+const stateByRegion: Record<string, unknown> = {};
+const stateConverged = await waitFor(
+  "vehicle state in every region",
+  async () => {
+    for (const r of REGIONS) stateByRegion[r] = await stack.vehicleState(r, assetKey);
+    return REGIONS.every((r) => stateOk(stateByRegion[r] as Awaited<ReturnType<typeof stack.vehicleState>>));
+  },
+  60_000,
+  500,
+).then(
+  () => true,
+  () => false,
+);
+const stateMs = Date.now() - stateStart;
+
 const lags = observer.copyLagsMs();
 const published: Record<string, number> = {};
 for (const list of observer.seen.values()) for (const from of new Set(list.map((s) => s.from))) published[from] = (published[from] ?? 0) + 1;
@@ -80,6 +109,14 @@ const checks = [
   ...REGIONS.map((r) => ({ name: `region ${r} stores every fix`, ok: stored[r] === recorded, detail: `${stored[r]} of ${recorded}` })),
   { name: "agent back on region a", ok: backOnA !== undefined, detail: backOnA ? `${backOnA.at - restoreAt} ms after the restore began` : "never" },
   { name: "agent buffer empty", ok: driver.buffer.pending() === 0, detail: `${driver.buffer.pending()} left` },
+  ...REGIONS.map((r) => {
+    const st = stateByRegion[r] as Awaited<ReturnType<typeof stack.vehicleState>>;
+    return {
+      name: `region ${r} has both vehicle state edits`,
+      ok: stateOk(st),
+      detail: st ? `driver ${st.driver ?? "none"}, status ${st.status}, ${st.notes.length} note(s)` : "no state",
+    };
+  }),
 ];
 const report = {
   scenario: "region a killed under load, then restored",
@@ -98,6 +135,7 @@ const report = {
   stored,
   missing,
   converged_ms: convergedMs,
+  vehicle_state: { converged: stateConverged, ms: stateMs, by_region: stateByRegion },
   checks,
   pass: checks.every((c) => c.ok),
 };

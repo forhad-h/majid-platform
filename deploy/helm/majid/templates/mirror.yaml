@@ -1,4 +1,4 @@
-{{- /* MirrorMaker 2 for this region (plan 16): pulls the other regions' telemetry.raw into this region's Kafka. */ -}}
+{{- /* MirrorMaker 2 for this region (plan 16): pulls the other regions' telemetry.raw and vehicle.state into this region's Kafka. */ -}}
 {{- if .Values.region.mirror.enabled }}
 {{- if not .Values.region.name }}{{ fail "region.mirror.enabled needs region.name" }}{{ end }}
 {{- if not .Values.region.mirror.properties }}{{ fail "region.mirror.enabled needs region.mirror.properties" }}{{ end }}

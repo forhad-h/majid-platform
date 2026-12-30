@@ -47,7 +47,7 @@ export function regionEnv(region: Region, extra: Record<string, string> = {}): R
 export function composeMirrorConfig(): string {
   return mirrorMaker2Properties({
     clusters: Object.fromEntries(REGIONS.map((r) => [r, `redpanda-${r}:9092`])),
-    topics: [Topics.TelemetryRaw],
+    topics: [Topics.TelemetryRaw, Topics.VehicleState],
     replicationFactor: 1,
     refreshSeconds: 5,
   });

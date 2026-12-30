@@ -36,6 +36,7 @@
     "dev:alert-engine": "tsx services/alert-engine/src/main.ts",
     "dev:analytics-sink": "tsx services/analytics-sink/src/main.ts",
     "dev:outbox-relay": "tsx services/outbox-relay/src/main.ts",
+    "dev:state-mirror": "tsx services/state-mirror/src/main.ts",
     "dlq": "tsx services/telemetry-writer/src/cli/dlq.ts",
     "edge-replay": "tsx packages/edge-sync/src/cli/replay.ts",
     "obs:smoke": "tsx scripts/obs-smoke.ts",

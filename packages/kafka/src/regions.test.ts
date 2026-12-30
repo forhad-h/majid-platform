@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { regionFromEnv, telemetryTopics, topicLayout } from "./index.ts";
+import { regionFromEnv, remoteVehicleStateTopics, telemetryTopics, topicLayout } from "./index.ts";
 
 describe("regions (plan 16)", () => {
   it("is one region with nothing set", () => {
@@ -15,6 +15,15 @@ describe("regions (plan 16)", () => {
     const layout = topicLayout(env);
     expect(layout["a.telemetry.raw"]).toEqual(layout["telemetry.raw"]);
     expect(layout["b.telemetry.raw"]).toBeUndefined();
+  });
+
+  it("lists the other regions' vehicle state copies, not the local topic", () => {
+    const env = { MAJID_REGION: "b", MAJID_REGIONS: "a,b,c" };
+    expect(remoteVehicleStateTopics(env)).toEqual(["a.vehicle.state", "c.vehicle.state"]);
+    expect(remoteVehicleStateTopics({})).toEqual([]);
+    const layout = topicLayout(env);
+    expect(layout["c.vehicle.state"]).toEqual(layout["vehicle.state"]);
+    expect(layout["b.vehicle.state"]).toBeUndefined();
   });
 
   it("refuses a region missing from the list", () => {

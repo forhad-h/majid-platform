@@ -17,17 +17,17 @@ region:
       ap.bootstrap.servers = b-1.majid-ap.kafka.ap-southeast-1.amazonaws.com:9094
       
       eu->us.enabled = true
-      eu->us.topics = telemetry\.raw
+      eu->us.topics = telemetry\.raw,vehicle\.state
       eu->ap.enabled = true
-      eu->ap.topics = telemetry\.raw
+      eu->ap.topics = telemetry\.raw,vehicle\.state
       us->eu.enabled = true
-      us->eu.topics = telemetry\.raw
+      us->eu.topics = telemetry\.raw,vehicle\.state
       us->ap.enabled = true
-      us->ap.topics = telemetry\.raw
+      us->ap.topics = telemetry\.raw,vehicle\.state
       ap->eu.enabled = true
-      ap->eu.topics = telemetry\.raw
+      ap->eu.topics = telemetry\.raw,vehicle\.state
       ap->us.enabled = true
-      ap->us.topics = telemetry\.raw
+      ap->us.topics = telemetry\.raw,vehicle\.state
       
       replication.policy.class = org.apache.kafka.connect.mirror.DefaultReplicationPolicy
       replication.factor = 3
@@ -46,3 +46,9 @@ region:
       eu.security.protocol = SSL
       us.security.protocol = SSL
       ap.security.protocol = SSL
+
+services:
+  # Merges the other regions' vehicle state (their vehicle.state copies).
+  state-mirror:
+    enabled: true
+

@@ -11,6 +11,11 @@ export const Topics = {
   Alerts: "alerts",
   /** Geofence and device changes, written through the outbox exactly once. Keyed by entity. */
   StateChanges: "state.changes",
+  /**
+   * Vehicle state changes (Automerge changes) a region merged, through the outbox,
+   * keyed by asset; MirrorMaker 2 copies them to the other regions, which merge them.
+   */
+  VehicleState: "vehicle.state",
   /** The outbox relay's commit markers (compacted, one partition). */
   OutboxRelayState: "outbox.relay-state",
 } as const;
@@ -29,5 +34,6 @@ export const DevTopicConfig: Record<TopicName, TopicSettings> = {
   [Topics.TelemetryDlq]: { numPartitions: 3 },
   [Topics.Alerts]: { numPartitions: 3 },
   [Topics.StateChanges]: { numPartitions: 3 },
+  [Topics.VehicleState]: { numPartitions: 3 },
   [Topics.OutboxRelayState]: { numPartitions: 1, config: { "cleanup.policy": "compact" } },
 };

@@ -1,0 +1,12 @@
+{
+  "name": "@majid/state-mirror",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@majid/db": "0.1.0",
+    "@majid/edge-sync": "0.1.0",
+    "@majid/kafka": "0.1.0",
+    "@majid/telemetry": "0.1.0"
+  }
+}

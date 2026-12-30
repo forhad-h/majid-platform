@@ -77,10 +77,21 @@ export function telemetryTopics(env: NodeJS.ProcessEnv = process.env): string[] 
   return r ? regionalTopics(Topics.TelemetryRaw, r.region, r.regions) : [Topics.TelemetryRaw];
 }
 
-/** The topic layout to create: the dev topics plus, with several regions, the telemetry copies. */
+/**
+ * The copies of the other regions' vehicle state changes (`a.vehicle.state`), which
+ * a region's state mirror merges; empty with one region. The local topic is left
+ * out: its changes are already in this region's documents.
+ */
+export function remoteVehicleStateTopics(env: NodeJS.ProcessEnv = process.env): string[] {
+  const r = regionFromEnv(env);
+  return r ? regionalTopics(Topics.VehicleState, r.region, r.regions).filter((t) => t !== Topics.VehicleState) : [];
+}
+
+/** The topic layout to create: the dev topics plus, with several regions, the copies MirrorMaker 2 fills. */
 export function topicLayout(env: NodeJS.ProcessEnv = process.env): Record<string, TopicSettings> {
   const layout: Record<string, TopicSettings> = { ...DevTopicConfig };
   for (const t of telemetryTopics(env)) layout[t] ??= DevTopicConfig[Topics.TelemetryRaw];
+  for (const t of remoteVehicleStateTopics(env)) layout[t] ??= DevTopicConfig[Topics.VehicleState];
   return layout;
 }
 
