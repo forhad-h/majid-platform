@@ -151,8 +151,8 @@ validated, not applied.
   against the stores' CA). A replication slot keeps the WAL the standby still needs,
   capped at 50 GB (`max_slot_wal_keep_size`) so a lost standby can't fill the
   primary's disk. The standby answers reads (`database_replica_url`). Losing the
-  primary takes a manual promotion (`SELECT pg_promote()` on the standby) and
-  pointing `DATABASE_URL` at it; automatic failover (Patroni or similar) is not built.
+  primary took a manual promotion (`SELECT pg_promote()` on the standby); see the
+  update on automatic failover below, which replaced it.
 - **ClickHouse: two replicas behind an internal load balancer**
   (`clickhouse.majid-<env>.internal`, health-checked on `/ping`), in two zones.
   They share the `majid` database with the Replicated engine, so the setup job's
@@ -210,4 +210,48 @@ Written and validated, not applied.
   Kubernetes providers connect (apply with `-target=aws_eks_node_group.default`
   first, or split the Vault release out if that proves awkward). Vault's own
   certificate is renewed like the stores' (apply again, then restart the pods).
+
+## Update, 2026-12-30: automatic TimescaleDB failover
+
+The TimescaleDB primary and standby of the previous update needed a person to
+promote the standby. Patroni now does it (still written and validated, not
+applied).
+
+- **Patroni on both TimescaleDB nodes** (`timescale-1`, `timescale-2`, two zones)
+  runs PostgreSQL: it bootstraps one node, clones the other as a streaming standby
+  through a replication slot, and promotes the standby by itself when the primary
+  stops renewing its leader lock (30 seconds). The old primary rejoins as a standby
+  when it returns, rewound with `pg_rewind` if it had diverged (data checksums and
+  `wal_log_hints` allow that).
+- **Nothing acknowledged is lost.** Synchronous mode makes each commit wait for the
+  standby while the standby is up; a standby more than 1 MB behind is never
+  promoted. With the standby down the primary carries on alone, so losing one node
+  never stops writes.
+- **The leader lock lives in etcd**, three members: both TimescaleDB nodes and
+  `witness-3` (the former `keeper-3`, which now holds the third etcd member as well
+  as the third ClickHouse Keeper voter). Peers and clients use TLS with certificates
+  checked against the stores' CA.
+- **Clients follow the primary.** An internal load balancer answers on
+  `timescale.majid-<env>.internal`: port 5432 goes to whichever node Patroni's REST
+  API calls the primary (`/primary`, health-checked every 10 seconds), and 5433 to
+  the standby (`/replica`) for reads that may lag. Connections to a node that stops
+  being primary are cut, so services reconnect to the new one; the services already
+  retry a failed write (the writer commits Kafka offsets only after the database
+  write). `DATABASE_URL` keeps `sslmode=verify-full`: both nodes' certificates also
+  name `timescale.majid-<env>.internal`.
+- **Checked in containers.** `make terraform-timescale-check` (also in CI's `deploy`
+  job) runs the rendered etcd and Patroni settings in containers with a throwaway
+  CA: the cluster forms over TLS, the standby becomes synchronous, 50 rows are
+  committed, the primary is killed, Patroni promotes the standby (32 seconds in the
+  first run), all 50 rows are there and the new primary takes writes, and the old
+  primary rejoins as a standby with every row. It found two errors in the settings:
+  Patroni's own connections went over TCP to `localhost`, whose name the node's
+  certificate doesn't carry, so bootstrap failed, and so did the standby's check of
+  its own replication position, which kept it from ever taking over. Both now use
+  the Unix socket. The check waits until Patroni has recorded the standby as
+  synchronous in etcd before killing the primary: Patroni promotes only that
+  standby, and in the second or so after PostgreSQL first reports it synchronous a
+  failover would wait for a person.
+- **Recovery time** is about the lock's 30 seconds plus up to 20 seconds for the load
+  balancer's health checks. Writes in that window fail and are retried.
 

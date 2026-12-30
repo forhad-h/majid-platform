@@ -1,10 +1,11 @@
 #!/bin/bash
-# TimescaleDB store node, first boot (rendered by databases.tf; never applied yet).
+# TimescaleDB node ${name}, first boot (rendered by databases.tf; never applied yet).
 # PostgreSQL ${pg_major} with TimescaleDB and PostGIS, its data on the attached EBS
-# volume, TLS only. The primary has one login (majid) whose password comes from
-# Secrets Manager; the replica is a hot standby that copies the primary over
-# streaming replication (role "${role}" here). Safe to run again (say over SSM, to
-# install a renewed certificate).
+# volume, run by Patroni: of the two nodes, one is the primary and the other a
+# streaming standby, and when the primary is lost Patroni promotes the standby by
+# itself. The leader lock lives in etcd (a member runs here too). Everything is
+# TLS, checked against the stores' CA. Safe to run again (say over SSM, to install a
+# renewed certificate).
 set -euo pipefail
 exec > >(tee -a /var/log/majid-store.log) 2>&1
 export DEBIAN_FRONTEND=noninteractive
@@ -14,10 +15,9 @@ VOLUME="${volume_id}"
 PG="${pg_major}"
 VPC_CIDR="${vpc_cidr}"
 NODE="${node}"
-ROLE="${role}"
-PRIMARY="${primary_host}"
+NAME="${name}"
+HOST="${host}"
 DATA=/data/postgresql/$PG/main
-CONF=/etc/postgresql/$PG/main
 
 apt-get update -q
 apt-get install -y -q ca-certificates curl gnupg jq lsb-release unzip xfsprogs
@@ -42,94 +42,167 @@ uuid=$(blkid -s UUID -o value "$dev")
 grep -q "$uuid" /etc/fstab || echo "UUID=$uuid /data xfs defaults,nofail,noatime 0 2" >> /etc/fstab
 mountpoint -q /data || mount /data
 
-# PostgreSQL from the PGDG repository, TimescaleDB from Timescale's.
+# etcd member ${name}: one of three (both TimescaleDB nodes and witness-3) holding
+# Patroni's leader lock. Clients and peers use TLS with certificates checked
+# against the stores' CA.
+etcd_setup() {
+  apt-get install -y -q etcd-server etcd-client
+  install -d -o etcd -g etcd -m 700 /etc/etcd/certs /var/lib/etcd/majid
+  secret "cert_$NODE" > /etc/etcd/certs/server.crt
+  secret "key_$NODE" > /etc/etcd/certs/server.key
+  secret ca_cert > /etc/etcd/certs/ca.crt
+  chown etcd:etcd /etc/etcd/certs/*
+  chmod 600 /etc/etcd/certs/server.key
+  cat > /etc/default/etcd <<'ETCD'
+ETCD_NAME=${name}
+ETCD_DATA_DIR=/var/lib/etcd/majid
+ETCD_LISTEN_PEER_URLS=https://0.0.0.0:2380
+ETCD_LISTEN_CLIENT_URLS=https://0.0.0.0:2379
+ETCD_INITIAL_ADVERTISE_PEER_URLS=https://${host}:2380
+ETCD_ADVERTISE_CLIENT_URLS=https://${host}:2379
+ETCD_INITIAL_CLUSTER=${join(",", [for m in etcd_members : "${m.name}=https://${m.host}:2380"])}
+ETCD_INITIAL_CLUSTER_STATE=new
+ETCD_INITIAL_CLUSTER_TOKEN=majid-patroni
+ETCD_CERT_FILE=/etc/etcd/certs/server.crt
+ETCD_KEY_FILE=/etc/etcd/certs/server.key
+ETCD_TRUSTED_CA_FILE=/etc/etcd/certs/ca.crt
+ETCD_CLIENT_CERT_AUTH=true
+ETCD_PEER_CERT_FILE=/etc/etcd/certs/server.crt
+ETCD_PEER_KEY_FILE=/etc/etcd/certs/server.key
+ETCD_PEER_TRUSTED_CA_FILE=/etc/etcd/certs/ca.crt
+ETCD_PEER_CLIENT_CERT_AUTH=true
+ETCD
+  systemctl enable etcd
+  # Without waiting: etcd is ready only once a second member is up.
+  systemctl restart --no-block etcd
+}
+etcd_setup
+
+# PostgreSQL from the PGDG repository (with Patroni), TimescaleDB from Timescale's.
+# Patroni starts PostgreSQL, so the packages make no cluster of their own.
 codename=$(lsb_release -cs)
 curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc | gpg --dearmor --yes -o /usr/share/keyrings/pgdg.gpg
 echo "deb [signed-by=/usr/share/keyrings/pgdg.gpg] https://apt.postgresql.org/pub/repos/apt $codename-pgdg main" > /etc/apt/sources.list.d/pgdg.list
 curl -fsSL https://packagecloud.io/timescale/timescaledb/gpgkey | gpg --dearmor --yes -o /usr/share/keyrings/timescaledb.gpg
 echo "deb [signed-by=/usr/share/keyrings/timescaledb.gpg] https://packagecloud.io/timescale/timescaledb/ubuntu/ $codename main" > /etc/apt/sources.list.d/timescaledb.list
+mkdir -p /etc/postgresql-common/createcluster.d
+echo "create_main_cluster = false" > /etc/postgresql-common/createcluster.d/majid.conf
 apt-get update -q
-apt-get install -y -q "postgresql-$PG" "postgresql-$PG-postgis-3" "timescaledb-2-postgresql-$PG" timescaledb-tools
+apt-get install -y -q "postgresql-$PG" "postgresql-$PG-postgis-3" "timescaledb-2-postgresql-$PG" patroni
+systemctl disable --now postgresql
 
-systemctl stop postgresql
-
-# Server certificate from the stores' CA for this node's name, and the CA, which the
-# replica checks the primary with.
-install -d -o postgres -g postgres -m 700 /etc/postgresql/majid
+# Server certificate for this node's name and the load balancer's, and the CA.
+install -d -o postgres -g postgres -m 700 /etc/postgresql/majid "$DATA"
 secret "cert_$NODE" > /etc/postgresql/majid/server.crt
 secret "key_$NODE" > /etc/postgresql/majid/server.key
 secret ca_cert > /etc/postgresql/majid/ca.crt
 chown postgres:postgres /etc/postgresql/majid/*
 chmod 600 /etc/postgresql/majid/server.key
 
-if [ "$ROLE" = primary ] && [ ! -s "$DATA/PG_VERSION" ]; then
-  install -d -o postgres -g postgres -m 700 "$DATA"
-  sudo -u postgres "/usr/lib/postgresql/$PG/bin/initdb" -D "$DATA" --encoding=UTF8 --auth-local=peer --auth-host=scram-sha-256
-fi
-if [ "$ROLE" = replica ] && [ ! -s "$DATA/PG_VERSION" ]; then
-  # Copy the primary (it may still be starting) and keep following it: -R writes
-  # the standby settings, -S follows through a slot so the primary keeps the WAL
-  # the replica still needs, up to max_slot_wal_keep_size. A failed copy cleans up
-  # after itself, so the next try starts from an empty directory.
-  install -d -o postgres -g postgres -m 700 "$DATA"
-  printf '%s:5432:replication:replicator:%s\n' "$PRIMARY" "$(secret replication_password)" > /var/lib/postgresql/.pgpass
-  chown postgres:postgres /var/lib/postgresql/.pgpass
-  chmod 600 /var/lib/postgresql/.pgpass
-  conninfo="host=$PRIMARY user=replicator sslmode=verify-full sslrootcert=/etc/postgresql/majid/ca.crt"
-  copied=""
-  for _ in $(seq 1 90); do
-    if sudo -u postgres pg_basebackup -d "$conninfo" -D "$DATA" -R -X stream -c fast -S replica_1 -C 2>/dev/null ||
-      sudo -u postgres pg_basebackup -d "$conninfo" -D "$DATA" -R -X stream -c fast -S replica_1; then
-      copied=yes
-      break
-    fi
-    sleep 10
-  done
-  [ -n "$copied" ] || { echo "could not copy the primary $PRIMARY"; exit 1; }
-fi
-
-cat > "$CONF/conf.d/majid.conf" <<CONFIG
-data_directory = '$DATA'
-listen_addresses = '*'
-ssl = on
-ssl_cert_file = '/etc/postgresql/majid/server.crt'
-ssl_key_file = '/etc/postgresql/majid/server.key'
-ssl_min_protocol_version = 'TLSv1.2'
-password_encryption = 'scram-sha-256'
-shared_preload_libraries = 'timescaledb'
-# Streaming replication to the hot standby; a lost standby holds at most this much WAL.
-wal_level = replica
-max_wal_senders = 10
-max_replication_slots = 10
-max_slot_wal_keep_size = '50GB'
-hot_standby = on
-CONFIG
-timescaledb-tune --quiet --yes --conf-path="$CONF/postgresql.conf" >/dev/null
-# The cluster nodes reach the store over TLS only; nothing else may connect.
-grep -q "majid-vpc" "$CONF/pg_hba.conf" || echo "hostssl majid majid $VPC_CIDR scram-sha-256 # majid-vpc" >> "$CONF/pg_hba.conf"
-grep -q "majid-replication" "$CONF/pg_hba.conf" || echo "hostssl replication replicator $VPC_CIDR scram-sha-256 # majid-replication" >> "$CONF/pg_hba.conf"
-systemctl enable --now postgresql
-
-if [ "$ROLE" = replica ]; then
-  echo "timescaledb replica following $PRIMARY"
-  exit 0
-fi
-
-# The replicator login the standby copies with.
+postgres_password=$(secret postgres_password)
 replication_password=$(secret replication_password)
-sudo -u postgres psql -v ON_ERROR_STOP=1 -v pw="$replication_password" <<'SQL'
-SELECT format('CREATE ROLE replicator REPLICATION LOGIN PASSWORD %L', :'pw') WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'replicator')
-UNION ALL
-SELECT format('ALTER ROLE replicator PASSWORD %L', :'pw') WHERE EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'replicator') \gexec
-SQL
+install -d -o postgres -g postgres -m 700 /etc/patroni
+cat > /etc/patroni/config.yml <<PATRONI
+# The PATRONI_CONFIG block: what Patroni runs this node with.
+scope: majid
+namespace: /patroni/
+name: $NAME
+restapi:
+  listen: 0.0.0.0:8008
+  connect_address: $HOST:8008
+  certfile: /etc/postgresql/majid/server.crt
+  keyfile: /etc/postgresql/majid/server.key
+etcd3:
+  hosts:
+%{ for m in etcd_members ~}
+    - ${m.host}:2379
+%{ endfor ~}
+  protocol: https
+  cacert: /etc/postgresql/majid/ca.crt
+  cert: /etc/postgresql/majid/server.crt
+  key: /etc/postgresql/majid/server.key
+bootstrap:
+  dcs:
+    ttl: 30
+    loop_wait: 10
+    retry_timeout: 10
+    # A standby more than 1 MB behind is not promoted.
+    maximum_lag_on_failover: 1048576
+    # Commits wait for the standby while it is up, so a failover loses nothing that
+    # was acknowledged; with the standby down, the primary carries on alone.
+    synchronous_mode: true
+    postgresql:
+      use_pg_rewind: true
+      use_slots: true
+      parameters:
+        wal_level: replica
+        hot_standby: "on"
+        wal_log_hints: "on"
+        max_wal_senders: 10
+        max_replication_slots: 10
+        max_slot_wal_keep_size: 50GB
+        shared_preload_libraries: timescaledb
+        password_encryption: scram-sha-256
+        ssl: "on"
+        ssl_cert_file: /etc/postgresql/majid/server.crt
+        ssl_key_file: /etc/postgresql/majid/server.key
+        ssl_min_protocol_version: TLSv1.2
+  initdb:
+    - encoding: UTF8
+    - data-checksums
+postgresql:
+  listen: 0.0.0.0:5432
+  connect_address: $HOST:5432
+  data_dir: $DATA
+  bin_dir: /usr/lib/postgresql/$PG/bin
+  pgpass: /var/lib/postgresql/.pgpass_patroni
+  # Patroni's own connections to this node, replication ones included, go over
+  # its Unix socket; its certificate names the node, not localhost, so TLS to
+  # localhost would fail the name check.
+  use_unix_socket: true
+  use_unix_socket_repl: true
+  parameters:
+    unix_socket_directories: /var/run/postgresql
+  authentication:
+    superuser:
+      username: postgres
+      password: $postgres_password
+      sslmode: verify-full
+      sslrootcert: /etc/postgresql/majid/ca.crt
+    replication:
+      username: replicator
+      password: $replication_password
+      sslmode: verify-full
+      sslrootcert: /etc/postgresql/majid/ca.crt
+  pg_hba:
+    - local all all peer
+    - local replication replicator scram-sha-256
+    - hostssl replication replicator $VPC_CIDR scram-sha-256
+    - hostssl all postgres $VPC_CIDR scram-sha-256
+    - hostssl majid majid $VPC_CIDR scram-sha-256
+PATRONI
+chown postgres:postgres /etc/patroni/config.yml
+chmod 600 /etc/patroni/config.yml
+systemctl enable patroni
+systemctl restart patroni
 
-# The majid login and database; the migrations create the tables (DATABASE_URL).
-password=$(secret timescale_password)
-sudo -u postgres psql -v ON_ERROR_STOP=1 -v pw="$password" <<'SQL'
+# Whichever node is primary makes the majid login, database and extensions (the
+# standby gets them by replication); the migrations make the tables (DATABASE_URL).
+role=""
+for _ in $(seq 1 90); do
+  if curl -fsS --cacert /etc/postgresql/majid/ca.crt "https://$HOST:8008/primary" >/dev/null 2>&1; then role=primary; break; fi
+  if curl -fsS --cacert /etc/postgresql/majid/ca.crt "https://$HOST:8008/replica" >/dev/null 2>&1; then role=standby; break; fi
+  sleep 5
+done
+[ -n "$role" ] || { echo "patroni on $NAME is neither primary nor standby"; exit 1; }
+if [ "$role" = primary ]; then
+  password=$(secret timescale_password)
+  sudo -u postgres psql -v ON_ERROR_STOP=1 -v pw="$password" <<'SQL'
 SELECT format('CREATE ROLE majid LOGIN PASSWORD %L', :'pw') WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'majid')
 UNION ALL
 SELECT format('ALTER ROLE majid PASSWORD %L', :'pw') WHERE EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'majid') \gexec
 SELECT 'CREATE DATABASE majid OWNER majid' WHERE NOT EXISTS (SELECT 1 FROM pg_database WHERE datname = 'majid') \gexec
 SQL
-sudo -u postgres psql -v ON_ERROR_STOP=1 -d majid -c "CREATE EXTENSION IF NOT EXISTS timescaledb" -c "CREATE EXTENSION IF NOT EXISTS postgis"
-echo "timescaledb store ready"
+  sudo -u postgres psql -v ON_ERROR_STOP=1 -d majid -c "CREATE EXTENSION IF NOT EXISTS timescaledb" -c "CREATE EXTENSION IF NOT EXISTS postgis"
+fi
+echo "timescaledb node $NAME ready ($role)"

@@ -1,8 +1,10 @@
 #!/bin/bash
-# ClickHouse Keeper voter ${server_id}, first boot (rendered by databases.tf; never
-# applied yet). The third of three Keeper voters (the other two run inside the
-# ClickHouse replicas), so coordination survives losing any one node. It holds only
-# coordination data, on its root disk. Raft between voters is TLS. Safe to run again.
+# witness-3, first boot (rendered by databases.tf; never applied yet). The third
+# voter of two quorums, so each survives losing any one node: ClickHouse Keeper
+# voter ${server_id} (the other two run inside the ClickHouse replicas) and an etcd
+# member (the other two run on the TimescaleDB nodes) holding Patroni's leader lock.
+# It holds only coordination data, on its root disk. Everything is TLS. Safe to run
+# again.
 set -euo pipefail
 exec > >(tee -a /var/log/majid-store.log) 2>&1
 export DEBIAN_FRONTEND=noninteractive
@@ -18,6 +20,42 @@ if ! command -v aws >/dev/null; then
   unzip -q -o /tmp/awscli.zip -d /tmp && /tmp/aws/install --update
 fi
 secret() { aws secretsmanager get-secret-value --region "$REGION" --secret-id "$SECRET" --query SecretString --output text | jq -r ".$1"; }
+
+# etcd member ${name}: one of three (both TimescaleDB nodes and witness-3) holding
+# Patroni's leader lock. Clients and peers use TLS with certificates checked
+# against the stores' CA.
+etcd_setup() {
+  apt-get install -y -q etcd-server etcd-client
+  install -d -o etcd -g etcd -m 700 /etc/etcd/certs /var/lib/etcd/majid
+  secret "cert_$NODE" > /etc/etcd/certs/server.crt
+  secret "key_$NODE" > /etc/etcd/certs/server.key
+  secret ca_cert > /etc/etcd/certs/ca.crt
+  chown etcd:etcd /etc/etcd/certs/*
+  chmod 600 /etc/etcd/certs/server.key
+  cat > /etc/default/etcd <<'ETCD'
+ETCD_NAME=${name}
+ETCD_DATA_DIR=/var/lib/etcd/majid
+ETCD_LISTEN_PEER_URLS=https://0.0.0.0:2380
+ETCD_LISTEN_CLIENT_URLS=https://0.0.0.0:2379
+ETCD_INITIAL_ADVERTISE_PEER_URLS=https://${host}:2380
+ETCD_ADVERTISE_CLIENT_URLS=https://${host}:2379
+ETCD_INITIAL_CLUSTER=${join(",", [for m in etcd_members : "${m.name}=https://${m.host}:2380"])}
+ETCD_INITIAL_CLUSTER_STATE=new
+ETCD_INITIAL_CLUSTER_TOKEN=majid-patroni
+ETCD_CERT_FILE=/etc/etcd/certs/server.crt
+ETCD_KEY_FILE=/etc/etcd/certs/server.key
+ETCD_TRUSTED_CA_FILE=/etc/etcd/certs/ca.crt
+ETCD_CLIENT_CERT_AUTH=true
+ETCD_PEER_CERT_FILE=/etc/etcd/certs/server.crt
+ETCD_PEER_KEY_FILE=/etc/etcd/certs/server.key
+ETCD_PEER_TRUSTED_CA_FILE=/etc/etcd/certs/ca.crt
+ETCD_PEER_CLIENT_CERT_AUTH=true
+ETCD
+  systemctl enable etcd
+  # Without waiting: etcd is ready only once a second member is up.
+  systemctl restart --no-block etcd
+}
+etcd_setup
 
 curl -fsSL https://packages.clickhouse.com/rpm/lts/repodata/repomd.xml.key | gpg --dearmor --yes -o /usr/share/keyrings/clickhouse-keyring.gpg
 echo "deb [signed-by=/usr/share/keyrings/clickhouse-keyring.gpg] https://packages.clickhouse.com/deb stable main" > /etc/apt/sources.list.d/clickhouse.list

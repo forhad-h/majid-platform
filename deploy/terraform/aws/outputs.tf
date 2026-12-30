@@ -18,13 +18,13 @@ output "redis_url" {
 }
 
 output "database_url" {
-  description = "DATABASE_URL for the Vault path, with PASSWORD standing for the stores secret's timescale_password."
-  value       = "postgres://majid:PASSWORD@${local.store_hosts["timescale"]}:5432/majid?sslmode=verify-full"
+  description = "DATABASE_URL for the Vault path (the primary, whichever node it is), with PASSWORD standing for the stores secret's timescale_password."
+  value       = "postgres://majid:PASSWORD@${local.timescale_host}:5432/majid?sslmode=verify-full"
 }
 
 output "database_replica_url" {
-  description = "The TimescaleDB hot standby, read-only, for reports that can lag a little; promote it by hand if the primary is lost (ADR 0014)."
-  value       = "postgres://majid:PASSWORD@${local.store_hosts["timescale-replica"]}:5432/majid?sslmode=verify-full"
+  description = "The TimescaleDB standby, read-only, for reports that can lag a little (Patroni promotes it by itself if the primary is lost)."
+  value       = "postgres://majid:PASSWORD@${local.timescale_host}:5433/majid?sslmode=verify-full"
 }
 
 output "clickhouse_url" {
