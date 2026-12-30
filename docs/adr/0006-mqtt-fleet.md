@@ -84,3 +84,25 @@ device's signing key; the Helm chart's in-cluster EMQX has the sign-in calls but
 no mTLS listener (production brings its own EMQX: point it at
 `http://<release>-mqtt-bridge:8096/mqtt/authn` and `/authz`). At start the bridge
 retries its own login for up to 60 s while EMQX reconnects to the sign-in server.
+
+## Update, 2026-12-29: a revoked device is disconnected
+
+A revoked device couldn't sign in again, and the broker re-checked its topic within
+10 s (the authorization cache), but its open connection stayed. The bridge now runs
+a revocation watch: every `MQTT_REVOKE_CHECK_MS` (5 s) it reads the registry for
+devices that stopped being active since its last look (and, on start, over the last
+day, for revocations while it was down), asks EMQX's REST API for each one's
+connections and closes them. Each disconnection goes into the audit log as
+`device.disconnected` by `service:mqtt-bridge`, with the client ids. Several bridge
+replicas may close the same connection; the second finds it gone.
+
+The REST API takes an API key with the administrator role: `MQTT_ADMIN_URL`,
+`MQTT_ADMIN_KEY` and `MQTT_ADMIN_SECRET`. The dev broker loads its key from
+`infra/emqx/dev-api-keys.txt` (public, dev only), and the bridge uses it by default
+outside production; in production the watch is off until `MQTT_ADMIN_URL` is set,
+and then the key and secret must be too. The Helm chart's dev EMQX has no mTLS
+listener for devices yet, so the chart doesn't wire the watch.
+
+The integration test connects a device over mTLS, revokes it, and checks that the
+watch closes its connection, logs it, and that it can't come back.
+

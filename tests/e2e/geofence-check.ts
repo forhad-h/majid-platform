@@ -86,11 +86,17 @@ try {
   // crossing the fence, so an item may leave the list between finding and clicking
   // it: each step takes whichever item for this fence is on screen, and retries.
   const mineItems = page.locator('[data-testid="alerts"] li', { hasText: `entered ${mine.name}` });
-  const alertAssetKey = (id: string) =>
-    page.evaluate(
-      (id) => fetch(`/api/v1/alerts?limit=200`).then((r) => r.json()).then((b: { alerts: { id: string; asset_key: string; acknowledged_at: string | null }[] }) => b.alerts.find((a) => a.id === id) ?? null),
-      id,
-    );
+  // Read the alert from the database: with a thousand vans crossing the fence it can
+  // fall out of any recent-alerts page before the check runs.
+  const alertAssetKey = async (id: string) => {
+    const pool = createPool(undefined, 1);
+    try {
+      const r = await pool.query<{ asset_key: string; acknowledged_at: Date | null }>("SELECT asset_key, acknowledged_at FROM alerts WHERE id = $1", [id]);
+      return r.rows[0] ?? null;
+    } finally {
+      await pool.end();
+    }
+  };
   async function clickFirst(testId: string): Promise<string> {
     for (let attempt = 0; attempt < 10; attempt++) {
       const item = mineItems.filter({ has: page.locator(`[data-testid="${testId}"]`) }).first();

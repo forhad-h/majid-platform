@@ -167,6 +167,8 @@ services:
     health: /healthz
     # Only the broker calls it: release pods and networkPolicy.mqttAuthFrom.
     internal: true
+    # To disconnect devices revoked while connected, set MQTT_ADMIN_URL (EMQX's
+    # REST API) here and MQTT_ADMIN_KEY and MQTT_ADMIN_SECRET in secretEnv.
     env: {}
     secretEnv:
       MQTT_SERVICE_USERS: MQTT_SERVICE_USERS

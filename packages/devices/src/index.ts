@@ -123,6 +123,16 @@ export class PgDeviceRegistry implements DeviceRegistry {
     return changed;
   }
 
+  /** Devices that are not active and changed after `since` (oldest first), for disconnecting them. */
+  async notActiveSince(since: Date, limit = 1000): Promise<{ device_id: string; status: Device["status"]; updated_at: Date }[]> {
+    return (
+      await this.pool.query<{ device_id: string; status: Device["status"]; updated_at: Date }>(
+        "SELECT device_id, status, updated_at FROM devices WHERE status <> 'active' AND updated_at > $1 ORDER BY updated_at, device_id LIMIT $2",
+        [since, limit],
+      )
+    ).rows;
+  }
+
   async list(): Promise<Device[]> {
     return (
       await this.pool.query<Device>(
