@@ -22,9 +22,14 @@ output "database_url" {
   value       = "postgres://majid:PASSWORD@${local.store_hosts["timescale"]}:5432/majid?sslmode=verify-full"
 }
 
+output "database_replica_url" {
+  description = "The TimescaleDB hot standby, read-only, for reports that can lag a little; promote it by hand if the primary is lost (ADR 0014)."
+  value       = "postgres://majid:PASSWORD@${local.store_hosts["timescale-replica"]}:5432/majid?sslmode=verify-full"
+}
+
 output "clickhouse_url" {
-  description = "external.clickhouseUrl; the password is the stores secret's clickhouse_password (CLICKHOUSE_PASSWORD)."
-  value       = "https://${local.store_hosts["clickhouse"]}:8443"
+  description = "external.clickhouseUrl (both replicas behind the load balancer); the password is the stores secret's clickhouse_password (CLICKHOUSE_PASSWORD)."
+  value       = "https://${local.clickhouse_host}:8443"
 }
 
 output "stores_secret_arn" {

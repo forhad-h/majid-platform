@@ -165,6 +165,13 @@ jobs:
           sudo mv kubeconform /usr/local/bin/
       - name: Validate the chart, overlays, Argo CD apps and Terraform
         run: scripts/deploy-check.sh
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - name: Terraform's ClickHouse replica pair in containers (Keeper over TLS, replication both ways, one replica down)
+        run: make terraform-clickhouse-check
       - name: Build the services and map images
         run: |
           docker build -t majid-services:ci .

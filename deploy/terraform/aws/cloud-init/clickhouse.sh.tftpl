@@ -1,8 +1,11 @@
 #!/bin/bash
-# ClickHouse store, first boot (rendered by databases.tf; never applied yet).
-# ClickHouse ${version} from its apt repository, its data on the attached EBS
+# ClickHouse replica ${replica}, first boot (rendered by databases.tf; never applied
+# yet). ClickHouse ${version} from its apt repository, its data on the attached EBS
 # volume, HTTPS on 8443, one user (majid) whose password comes from Secrets Manager;
-# the default user answers on this machine only. Safe to run again.
+# the default user answers on this machine only. The replicas share the `majid`
+# database (Replicated engine: tables and their rows reach both), coordinated by
+# ClickHouse Keeper, which runs inside this server as voter ${server_id} of three.
+# Everything between the store nodes is TLS. Safe to run again.
 set -euo pipefail
 exec > >(tee -a /var/log/majid-store.log) 2>&1
 export DEBIAN_FRONTEND=noninteractive
@@ -10,6 +13,7 @@ REGION="${region}"
 SECRET="${secret_arn}"
 VOLUME="${volume_id}"
 VERSION="${version}"
+NODE="${node}"
 
 apt-get update -q
 apt-get install -y -q apt-transport-https ca-certificates curl gnupg jq unzip xfsprogs
@@ -41,11 +45,12 @@ pin=$(apt-cache madison clickhouse-server | awk -v v="$VERSION." 'index($3, v) =
 [ -n "$pin" ] || { echo "no ClickHouse $VERSION release in the repository"; exit 1; }
 apt-get install -y -q "clickhouse-server=$pin" "clickhouse-client=$pin" "clickhouse-common-static=$pin"
 
-install -d -o clickhouse -g clickhouse /data/clickhouse /data/clickhouse/tmp /data/clickhouse/user_files
+install -d -o clickhouse -g clickhouse /data/clickhouse /data/clickhouse/tmp /data/clickhouse/user_files /data/clickhouse/coordination
 install -d -o clickhouse -g clickhouse -m 700 /etc/clickhouse-server/certs
-secret clickhouse_cert > /etc/clickhouse-server/certs/server.crt
-secret clickhouse_key > /etc/clickhouse-server/certs/server.key
-chown clickhouse:clickhouse /etc/clickhouse-server/certs/server.*
+secret "cert_$NODE" > /etc/clickhouse-server/certs/server.crt
+secret "key_$NODE" > /etc/clickhouse-server/certs/server.key
+secret ca_cert > /etc/clickhouse-server/certs/ca.crt
+chown clickhouse:clickhouse /etc/clickhouse-server/certs/*
 chmod 600 /etc/clickhouse-server/certs/server.key
 
 cat > /etc/clickhouse-server/config.d/majid.xml <<'CONFIG'
@@ -63,12 +68,61 @@ cat > /etc/clickhouse-server/config.d/majid.xml <<'CONFIG'
     <server>
       <certificateFile>/etc/clickhouse-server/certs/server.crt</certificateFile>
       <privateKeyFile>/etc/clickhouse-server/certs/server.key</privateKeyFile>
+      <!-- Keeper's Raft over TLS checks the other voters against this CA. Clients aren't asked for certificates. -->
+      <caConfig>/etc/clickhouse-server/certs/ca.crt</caConfig>
       <verificationMode>none</verificationMode>
       <disableProtocols>sslv2,sslv3,tlsv1,tlsv1_1</disableProtocols>
     </server>
+    <!-- Connections to the other store nodes (replication, Keeper) check them against the stores' CA. -->
+    <client>
+      <caConfig>/etc/clickhouse-server/certs/ca.crt</caConfig>
+      <loadDefaultCAFile>false</loadDefaultCAFile>
+      <verificationMode>strict</verificationMode>
+      <disableProtocols>sslv2,sslv3,tlsv1,tlsv1_1</disableProtocols>
+    </client>
   </openSSL>
+  <macros>
+    <shard>1</shard>
+    <replica>${replica}</replica>
+  </macros>
+  <!-- Replicas fetch parts from each other over HTTPS, by name. -->
+  <interserver_https_port>9010</interserver_https_port>
+  <interserver_http_port remove="1" />
+  <interserver_http_host>${host}</interserver_http_host>
+  <keeper_server>
+    <tcp_port_secure>9281</tcp_port_secure>
+    <!-- The VPC is IPv4 only: Raft listens on IPv4. -->
+    <enable_ipv6>false</enable_ipv6>
+    <server_id>${server_id}</server_id>
+    <log_storage_path>/data/clickhouse/coordination/log</log_storage_path>
+    <snapshot_storage_path>/data/clickhouse/coordination/snapshots</snapshot_storage_path>
+    <raft_configuration>
+      <secure>true</secure>
+%{ for i, k in keepers ~}
+      <server><id>${i + 1}</id><hostname>${k}</hostname><port>9234</port></server>
+%{ endfor ~}
+    </raft_configuration>
+  </keeper_server>
+  <zookeeper>
+%{ for k in keepers ~}
+    <node><host>${k}</host><port>9281</port><secure>1</secure></node>
+%{ endfor ~}
+  </zookeeper>
 </clickhouse>
 CONFIG
+
+# The replicas authenticate each other's part fetches.
+interserver=$(secret interserver_password)
+cat > /etc/clickhouse-server/config.d/interserver.xml <<INTERSERVER
+<clickhouse>
+  <interserver_http_credentials>
+    <user>interserver</user>
+    <password>$interserver</password>
+  </interserver_http_credentials>
+</clickhouse>
+INTERSERVER
+chown clickhouse:clickhouse /etc/clickhouse-server/config.d/interserver.xml
+chmod 600 /etc/clickhouse-server/config.d/interserver.xml
 
 hash=$(printf '%s' "$(secret clickhouse_password)" | sha256sum | cut -d' ' -f1)
 cat > /etc/clickhouse-server/users.d/majid.xml <<USERS
@@ -92,6 +146,9 @@ chmod 600 /etc/clickhouse-server/users.d/majid.xml
 systemctl enable clickhouse-server
 systemctl restart clickhouse-server
 for _ in $(seq 1 60); do clickhouse-client -q "SELECT 1" >/dev/null 2>&1 && break; sleep 2; done
-# The setup job creates the tables (packages/analytics/src/cli/migrate.ts).
-clickhouse-client -q "CREATE DATABASE IF NOT EXISTS majid"
-echo "clickhouse store ready"
+# Keeper needs two of its three voters before the replicated database can be made.
+for _ in $(seq 1 90); do clickhouse-client -q "SELECT count() FROM system.zookeeper WHERE path = '/'" >/dev/null 2>&1 && break; sleep 5; done
+# A Replicated database: the setup job's tables (packages/analytics/src/cli/migrate.ts)
+# are created on both replicas, and their MergeTree engines become replicated.
+clickhouse-client -q "CREATE DATABASE IF NOT EXISTS majid ENGINE = Replicated('/clickhouse/databases/majid', '{shard}', '{replica}')"
+echo "clickhouse replica ${replica} ready"

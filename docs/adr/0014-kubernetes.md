@@ -135,9 +135,48 @@ applied (no AWS account yet).
   one Secrets Manager secret that only the store instances' role may read; copy the
   passwords into the Vault path. They are also in the Terraform state, which the
   S3 backend must encrypt.
-- **Still open.** One instance each, so a lost instance means restoring from the
-  last snapshot (up to a day of data, less what the outbox and Kafka replay).
-  Streaming replicas for TimescaleDB and a ClickHouse replica pair are the next
-  step for production; certificates are renewed by applying again and re-running
-  the boot script's certificate step.
+- **Still open.** Certificates are renewed by applying again and re-running the
+  boot script's certificate step. (One instance per store was the other gap; the
+  update below adds replicas.)
+
+## Update, 2026-12-30: replicas for both stores
+
+`deploy/terraform/aws/databases.tf` now runs five store nodes, written and
+validated, not applied.
+
+- **TimescaleDB: a primary and a hot standby** in another zone
+  (`timescale-replica.majid-<env>.internal`). The standby copies the primary with
+  `pg_basebackup` at first boot and then follows it by streaming replication over
+  TLS (the `replicator` login, `hostssl replication` only, the primary checked
+  against the stores' CA). A replication slot keeps the WAL the standby still needs,
+  capped at 50 GB (`max_slot_wal_keep_size`) so a lost standby can't fill the
+  primary's disk. The standby answers reads (`database_replica_url`). Losing the
+  primary takes a manual promotion (`SELECT pg_promote()` on the standby) and
+  pointing `DATABASE_URL` at it; automatic failover (Patroni or similar) is not built.
+- **ClickHouse: two replicas behind an internal load balancer**
+  (`clickhouse.majid-<env>.internal`, health-checked on `/ping`), in two zones.
+  They share the `majid` database with the Replicated engine, so the setup job's
+  tables exist on both. With `CLICKHOUSE_REPLICATED=1` (prod overlay) the analytics
+  migrations turn each MergeTree engine into its Replicated variant, so rows reach
+  both replicas; the dev stack keeps one server and plain engines. ClickHouse Keeper
+  coordinates them, on three voters (inside both replicas, plus `keeper-3`, a small
+  third instance), so it survives losing any one node. Replicas fetch parts from each
+  other over HTTPS (9010, with a shared interserver password) and Keeper's Raft and
+  client connections use TLS; every node checks the others against the stores' CA.
+- **Checked in containers.** `make terraform-clickhouse-check` (also in CI's
+  `deploy` job) runs the rendered ClickHouse and Keeper settings in containers with
+  a throwaway CA: Keeper reaches a quorum over TLS, the migrations make replicated
+  tables, rows and rollups written on either replica reach the other, and a write
+  made while one replica is down reaches it when it returns. Writing it found three
+  settings errors that `terraform validate` couldn't: the HTTP and HTTPS interserver
+  ports can't both be set, Keeper's Raft TLS needs the CA in the server settings,
+  and Raft must listen on IPv4 where IPv6 is off. The TimescaleDB standby steps were
+  run by hand the same way (copy over TLS with `verify-full`, streaming, slot active,
+  standby read-only), which added `--checkpoint=fast` so the first copy doesn't
+  wait for a scheduled checkpoint.
+- **Consequences.** The analytics sink asks ClickHouse which fixes it already holds
+  before inserting (ADR 0008); right after a replica switch the other replica can lag
+  for a moment, so a batch redelivered then can be counted twice in the rollups
+  (`npm run analytics:rebuild` repairs it). Everything stays one region's stores;
+  ADR 0016 covers regions.
 
