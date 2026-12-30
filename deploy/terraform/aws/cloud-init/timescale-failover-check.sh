@@ -101,7 +101,7 @@ echo "timescale failover: $first killed; Patroni promoted $other after $(($(date
 # Patroni reaches its own node only over the Unix socket: a TLS attempt to localhost
 # fails the certificate's name check and, for the replication connection, stops
 # the standby from proving it is the healthiest node, so it is never promoted.
-if docker logs "majid-tsfail-$other" 2>&1 | grep -q 'does not match host name "localhost"'; then
+if grep -q 'does not match host name "localhost"' <<<"$(docker logs "majid-tsfail-$other" 2>&1)"; then
   echo "timescale failover: Patroni on $other tried TLS to localhost"; exit 1
 fi
 rows=$(psql_on "$other" -c "SELECT count(*) FROM fixes")
