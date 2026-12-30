@@ -55,6 +55,11 @@ const fenceId = await stack.createGeofence("a", `Depot ${run}`, 8.54, 47.37);
 const spare = `van-spare-${run}`;
 await stack.registerIn("a", spare, device.source);
 say("geofence drawn and spare van registered in region a");
+// Both reach region b before a goes away (the outbox relay, then MirrorMaker 2):
+// what b changes during the outage must already exist there.
+const copyStart = Date.now();
+await waitFor("the depot and the spare van in region b", async () => (await stack.geofenceName("b", fenceId)) !== null && (await stack.deviceStatus("b", spare)) === "active", 60_000, 250);
+say(`geofence and spare van reached region b after ${Date.now() - copyStart} ms`);
 
 // Region a goes away.
 const killAt = Date.now();
@@ -72,7 +77,6 @@ say(rtoMs === null ? "no region took over within 60 s" : `region ${firstElsewher
 await stack.editState("b", assetKey, { add_note: "rerouted while region a was down" });
 say("vehicle state edited in region b (note)");
 // Region b renames the depot and revokes the spare van, while a is down.
-await waitFor("the depot and the spare van in region b", async () => (await stack.geofenceName("b", fenceId)) !== null && (await stack.deviceStatus("b", spare)) === "active", 30_000, 250);
 await stack.renameGeofence("b", fenceId, `Depot ${run} (north gate)`);
 await stack.setDeviceStatus("b", spare, "revoked");
 say("geofence renamed and spare van revoked in region b");
