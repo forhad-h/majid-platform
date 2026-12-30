@@ -13,7 +13,7 @@ import {
 } from "@majid/contracts";
 import type { Producer } from "@majid/kafka";
 import type { TLSSocket } from "node:tls";
-import type { Device, DeviceRegistry } from "@majid/devices";
+import { normalizeFingerprint, type Device, type DeviceRegistry } from "@majid/devices";
 import type { IdempotencyStore, StoredResponse } from "./idempotency.ts";
 import type { RateLimiter } from "./rate-limit.ts";
 import { importVerifyKey, verifyPositionEvent } from "bayt-al-hikma/signing";
@@ -225,7 +225,7 @@ export function buildGateway(opts: GatewayOptions): FastifyInstance {
     if (!device || device.status !== "active") {
       return { status: 403, error: "forbidden", detail: `device ${peer.cn} is not registered or not active` };
     }
-    if (device.cert_fingerprint && device.cert_fingerprint.toUpperCase() !== peer.fingerprint.toUpperCase()) {
+    if (device.cert_fingerprint && normalizeFingerprint(device.cert_fingerprint) !== normalizeFingerprint(peer.fingerprint)) {
       return { status: 403, error: "forbidden", detail: `this certificate is not the one registered for device ${peer.cn}` };
     }
     return { device, client: `device:${device.device_id}` };

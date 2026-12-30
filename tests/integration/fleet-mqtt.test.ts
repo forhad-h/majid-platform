@@ -7,7 +7,11 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import mqtt, { type MqttClient } from "mqtt";
 import { decodeTelemetryMessage, telemetryEncoder, Topics, type TelemetryEvent } from "@majid/contracts";
 import { createIdempotentProducer, createKafka, ensureTopics, registerTelemetrySchema, schemaRegistryFromEnv, type Consumer, type Producer } from "@majid/kafka";
+import { PgDeviceRegistry } from "@majid/devices";
+import { generateSigningKeyPair, importSigningKey, signPositionEvent } from "bayt-al-hikma/signing";
 import { MqttBridge } from "../../services/mqtt-bridge/src/bridge.ts";
+import { fleetMessageToEvent } from "../../services/mqtt-bridge/src/payload.ts";
+import { FixVerifier } from "../../services/mqtt-bridge/src/verify.ts";
 import { connectBridge } from "../../services/mqtt-bridge/src/connect.ts";
 import { Fleet, fixMessage } from "../../services/fleet-sim/src/fleet.ts";
 import { BRIDGE_LOGIN, MQTT_URL, SIM_LOGIN, connectRetrying, startTestAuth, type TestAuth } from "./mqtt-auth-helper.ts";
@@ -53,7 +57,8 @@ beforeAll(async () => {
   await joined;
 
   const schemaId = await registerTelemetrySchema(schemaRegistryFromEnv());
-  bridge = new MqttBridge({ producer, encode: telemetryEncoder("protobuf", schemaId), source: SOURCE, flushMs: 20 });
+  const verifier = new FixVerifier(new PgDeviceRegistry(signIn.pool, 0));
+  bridge = new MqttBridge({ producer, encode: telemetryEncoder("protobuf", schemaId), source: SOURCE, flushMs: 20, verify: (e) => verifier.check(e) });
   bridgeClient = await connectBridge(bridge, { url: MQTT_URL, clientId: `it-bridge-${run}`, shareGroup: `it-${run}`, ...BRIDGE_LOGIN });
   publisher = await connectRetrying(MQTT_URL, { clientId: `it-pub-${run}`, ...SIM_LOGIN });
 });
@@ -98,4 +103,37 @@ describe("fleet over MQTT", () => {
     expect(dlq[0]!.key).toBe(`fleet/it-${run}-bad/telemetry`);
     expect(dlq[0]!.error).toContain("lat");
   });
+
+  it("takes only verified fixes from a device that signs, and none from a revoked one", async () => {
+    const id = `it-${run}-signed`;
+    const keys = await generateSigningKeyPair();
+    const registry = new PgDeviceRegistry(signIn.pool, 0);
+    await registry.upsert({ device_id: id, source: SOURCE, external_id: id, asset_type: "vehicle", cert_fingerprint: null, rate_limit_rps: null, public_key: keys.publicKey });
+    const topic = `fleet/${id}/telemetry`;
+    const body = (ts: string) => ({ lat: 47.38, lon: 8.53, ts });
+    // The device signs the event as the bridge forms it from the topic and the payload.
+    const signed = async (ts: string) => {
+      const r = fleetMessageToEvent(topic, Buffer.from(JSON.stringify(body(ts))), { source: SOURCE, receivedAt: new Date() });
+      if (!r.ok) throw new Error(r.error);
+      return (await signPositionEvent(r.event, await importSigningKey(keys.privateKey))).signature;
+    };
+    const t1 = new Date(Date.now() - 3000).toISOString();
+    const t2 = new Date(Date.now() - 2000).toISOString();
+    const t3 = new Date(Date.now() - 1000).toISOString();
+    await publisher.publishAsync(topic, JSON.stringify({ ...body(t1), signature: await signed(t1) }), { qos: 1 });
+    await publisher.publishAsync(topic, JSON.stringify(body(t2)), { qos: 1 });
+    await publisher.publishAsync(topic, JSON.stringify({ ...body(t3), lat: 47.39, signature: await signed(t3) }), { qos: 1 });
+    await until(() => dlq.filter((d) => d.key === topic).length >= 2 && events.some((e) => e.external_id === id));
+    expect(events.filter((e) => e.external_id === id).map((e) => e.ts)).toEqual([t1]);
+    expect(dlq.filter((d) => d.key === topic).map((d) => d.error)).toEqual([
+      `signature: device ${id} signs its fixes, and this one has no signature`,
+      `signature: does not verify with device ${id}'s key`,
+    ]);
+    await registry.setStatus(id, "revoked");
+    const t4 = new Date().toISOString();
+    await publisher.publishAsync(topic, JSON.stringify({ ...body(t4), signature: await signed(t4) }), { qos: 1 });
+    await until(() => dlq.filter((d) => d.key === topic).length >= 3);
+    expect(dlq.filter((d) => d.key === topic).at(-1)!.error).toBe(`device ${id} is revoked`);
+  });
 });
+

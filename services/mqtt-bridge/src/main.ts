@@ -7,6 +7,7 @@ import { MqttBridge } from "./bridge.ts";
 import { loadConfig } from "./config.ts";
 import { connectBridge } from "./connect.ts";
 import { EmqxAdmin, RevocationWatch } from "./revocation.ts";
+import { FixVerifier } from "./verify.ts";
 
 const log = pino({ name: "mqtt-bridge" });
 const config = loadConfig();
@@ -36,7 +37,18 @@ revocations?.start();
 const producer = createIdempotentProducer(createKafka("mqtt-bridge"));
 await producer.connect();
 
-const bridge = new MqttBridge({ producer, encode, source: config.source, maxBatch: config.maxBatch, flushMs: config.flushMs, log });
+// With the registry at hand, each fix gets the gateway's checks: a revoked device's
+// fixes are refused, and a device with a key must sign every fix.
+const verifier = registry ? new FixVerifier(registry) : null;
+const bridge = new MqttBridge({
+  producer,
+  encode,
+  source: config.source,
+  maxBatch: config.maxBatch,
+  flushMs: config.flushMs,
+  log,
+  ...(verifier ? { verify: (e) => verifier.check(e) } : {}),
+});
 const client = await connectBridge(bridge, {
   url: config.mqttUrl,
   clientId: config.clientId,
@@ -48,7 +60,7 @@ client.on("reconnect", () => log.warn({}, "reconnecting to the MQTT broker"));
 client.on("error", (err) => log.error({ err: String(err) }, "mqtt error"));
 log.info({ ...config, password: undefined, serviceUsers: undefined, adminSecret: undefined, encoding, schemaId }, "bridging fleet/+/telemetry to telemetry.raw");
 
-const timer = setInterval(() => log.info({ ...bridge.stats, auth: auth?.stats, revocations: revocations?.stats }, "progress"), 15_000);
+const timer = setInterval(() => log.info({ ...bridge.stats, auth: auth?.stats, revocations: revocations?.stats, checks: verifier?.stats }, "progress"), 15_000);
 
 async function shutdown(signal: string) {
   log.info({ signal }, "shutting down");
