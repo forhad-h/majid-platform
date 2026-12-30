@@ -120,7 +120,7 @@ services:
       EMQX_AUTHENTICATION: >-
         [{mechanism = password_based, backend = http, method = post,
           url = "http://${MAJID_MQTT_AUTH_HOST:-host.docker.internal}:${MAJID_MQTT_AUTH_PORT:-8096}/mqtt/authn",
-          body = {username = "$${username}", password = "$${password}", cn = "$${cert_common_name}", clientid = "$${clientid}"}}]
+          body = {username = "$${username}", password = "$${password}", cn = "$${cert_common_name}", clientid = "$${clientid}", cert_pem = "$${cert_pem}"}}]
       EMQX_AUTHORIZATION__NO_MATCH: deny
       EMQX_AUTHORIZATION__CACHE__TTL: 10s
       EMQX_AUTHORIZATION__SOURCES: >-

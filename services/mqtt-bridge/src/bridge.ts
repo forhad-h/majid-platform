@@ -1,4 +1,4 @@
-import { assetKey, encodeTelemetryMessage, Topics, type TelemetryEncoder } from "@majid/contracts";
+import { assetKey, encodeTelemetryMessage, Topics, type TelemetryEncoder, type TelemetryEvent } from "@majid/contracts";
 import type { Message, Producer } from "@majid/kafka";
 import { fleetMessageToEvent } from "./payload.ts";
 
@@ -24,6 +24,8 @@ export interface BridgeOptions {
   retryMs?: number;
   log?: BridgeLogger;
   now?: () => Date;
+  /** Per-fix checks (device revoked, signature): null to pass, else the reason for the dead-letter topic. */
+  verify?: (event: TelemetryEvent) => Promise<string | null>;
 }
 
 interface Pending {
@@ -48,7 +50,8 @@ export interface BridgeStats {
  */
 export class MqttBridge {
   readonly stats: BridgeStats = { received: 0, produced: 0, deadLettered: 0, failedFlushes: 0 };
-  private queue: Pending[] = [];
+  /** In arrival order; a fix still being checked is a promise of its entry. */
+  private queue: (Pending | Promise<Pending>)[] = [];
   private timer: NodeJS.Timeout | null = null;
   private flushing: Promise<void> | null = null;
   private stopped = false;
@@ -70,14 +73,24 @@ export class MqttBridge {
   handle(topic: string, payload: Buffer, ack: Ack): void {
     this.stats.received += 1;
     const r = fleetMessageToEvent(topic, payload, { source: this.source, receivedAt: (this.opts.now ?? (() => new Date()))() });
-    if (r.ok) {
-      this.queue.push({ raw: { key: assetKey(r.event), value: this.encode(r.event) }, dlq: false, ack });
+    const dead = (error: string): Pending => ({
+      raw: { key: topic.slice(0, 256), value: payload, headers: { "x-error": error.slice(0, 1000), "x-source-topic": topic.slice(0, 256) } },
+      dlq: true,
+      ack,
+    });
+    if (!r.ok) {
+      this.queue.push(dead(r.error));
     } else {
-      this.queue.push({
-        raw: { key: topic.slice(0, 256), value: payload, headers: { "x-error": r.error.slice(0, 1000), "x-source-topic": topic.slice(0, 256) } },
-        dlq: true,
-        ack,
-      });
+      const event = r.event;
+      const good: Pending = { raw: { key: assetKey(event), value: this.encode(event) }, dlq: false, ack };
+      this.queue.push(
+        this.opts.verify
+          ? this.opts.verify(event).then(
+              (refused) => (refused ? dead(refused) : good),
+              (err: unknown) => dead(`could not check the fix: ${String(err)}`),
+            )
+          : good,
+      );
     }
     if (this.queue.length >= this.maxBatch) void this.flush();
     else this.schedule(this.flushMs);
@@ -95,9 +108,11 @@ export class MqttBridge {
   async flush(): Promise<void> {
     while (this.flushing) await this.flushing;
     if (this.queue.length === 0) return;
-    const batch = this.queue.splice(0, this.maxBatch);
+    // Fixes still being checked hold up the batch, so the order stays as received.
+    const taken = this.queue.splice(0, this.maxBatch);
     let sent = false;
-    this.flushing = this.send(batch)
+    this.flushing = Promise.all(taken)
+      .then((batch) => this.send(batch))
       .then((ok) => void (sent = ok))
       .finally(() => (this.flushing = null));
     await this.flushing;

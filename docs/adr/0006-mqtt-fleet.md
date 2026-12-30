@@ -106,3 +106,27 @@ in-cluster broker (see ADR 0014's update of 2026-12-30).
 The integration test connects a device over mTLS, revokes it, and checks that the
 watch closes its connection, logs it, and that it can't come back.
 
+## Update, 2026-12-30: the gateway's checks on MQTT fixes
+
+Fixes over MQTT now get the same checks as at the HTTP gateway (ADR 0009, 0010):
+
+- **Pinned certificates.** EMQX sends the client certificate (`${cert_pem}`) with
+  the sign-in call. A device registered with `--pin` signs in only with that exact
+  certificate (its SHA-256 fingerprint), not any other the device CA signed with the
+  same name. Without the certificate in the call a pinned device is refused, so a
+  broker set up without it fails closed. Pins compare without colons or case.
+- **Signatures.** A device with a public key must sign every fix. The topic names
+  the vehicle, so the bridge looks the device up by its source and external id and
+  verifies the signature with bayt-al-hikma's signing, over the event as the bridge
+  forms it (`source`, `external_id` from the topic, `asset_type` default `vehicle`,
+  `event_id` sent or `<source>:<id>:<ts ms>`). An unsigned or forged fix goes to
+  `telemetry.dlq` with the reason.
+- **Revoked devices.** Fixes on a revoked device's topic are refused, whoever
+  published them (a service login can publish to any vehicle's topic).
+
+Vehicles that aren't registered pass unchecked (the dev simulator's fleet); on the
+device listener only registered devices connect. A fix waits for its check before
+it is sent, so the order stays as received; while the registry can't be read the
+check retries for 30 s, then the fix goes to the dead-letter topic, from where it can
+be replayed.
+

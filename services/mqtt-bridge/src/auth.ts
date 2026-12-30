@@ -13,7 +13,7 @@
  */
 import { createServer, type IncomingMessage, type Server } from "node:http";
 import { timingSafeEqual, createHash } from "node:crypto";
-import type { DeviceRegistry } from "@majid/devices";
+import { certFingerprint, normalizeFingerprint, type DeviceRegistry } from "@majid/devices";
 import { vehicleIdFromTopic } from "./payload.ts";
 
 export type ServiceRole = "superuser" | "publisher";
@@ -45,6 +45,8 @@ export interface AuthnRequest {
   /** The client certificate's common name; empty on the internal listener. */
   cn?: string;
   clientid?: string;
+  /** The client certificate as base64 DER (EMQX's `${cert_pem}`), for a pinned device. */
+  cert_pem?: string;
 }
 
 export interface AuthzRequest {
@@ -92,6 +94,17 @@ export class MqttAuth {
       const device = await this.devices.get(cn);
       if (!device) return deny("unknown device");
       if (device.status !== "active") return deny(`device ${device.status}`);
+      if (device.cert_fingerprint) {
+        // Pinned: only this exact certificate, not any other the CA signed with the name.
+        if (!r.cert_pem) return deny("device is pinned, and the broker sent no certificate to compare");
+        let fp: string;
+        try {
+          fp = certFingerprint(r.cert_pem);
+        } catch {
+          return deny("could not read the client certificate");
+        }
+        if (normalizeFingerprint(fp) !== normalizeFingerprint(device.cert_fingerprint)) return deny("certificate does not match the device's pinned fingerprint");
+      }
       this.stats.allowed += 1;
       return { result: "allow", is_superuser: false };
     }
@@ -149,7 +162,10 @@ export function startAuthServer(auth: MqttAuth, port: number, host = "0.0.0.0"):
     readJson(req)
       .then(async (b) => {
         if (req.url === "/mqtt/authn") {
-          send(200, await auth.authenticate({ username: str(b.username), password: str(b.password), cn: str(b.cn), clientid: str(b.clientid) }));
+          send(
+            200,
+            await auth.authenticate({ username: str(b.username), password: str(b.password), cn: str(b.cn), clientid: str(b.clientid), cert_pem: str(b.cert_pem) }),
+          );
         } else {
           send(200, { result: await auth.authorize({ username: str(b.username), topic: str(b.topic), action: str(b.action) }) });
         }
