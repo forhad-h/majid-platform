@@ -73,7 +73,12 @@ done
 ok "vault chart $version installed: three servers, injector, TLS from the store CA"
 
 vault() { kubectl -n vault exec "$1" -- env VAULT_TOKEN="${VAULT_TOKEN:-}" vault "${@:2}"; }
-status() { vault "$1" status -format=json 2>/dev/null | python3 -c 'import json,sys; s=json.load(sys.stdin); print("sealed" if s["sealed"] else "unsealed", s.get("initialized"))' || echo "down"; }
+# "sealed False", "sealed True", "unsealed True" or "down" (vault status exits 2 while sealed).
+status() {
+  local out
+  out=$(vault "$1" status -format=json 2>/dev/null || true)
+  python3 -c 'import json,sys; s=json.loads(sys.argv[1]); print("sealed" if s["sealed"] else "unsealed", s.get("initialized"))' "$out" 2>/dev/null || echo down
+}
 
 # Initialize once (one key share: there is no KMS here) and unseal every server;
 # the second and third join the first over TLS (retry_join) before they can unseal.
@@ -113,6 +118,10 @@ export VAULT_ADDR=https://127.0.0.1:18200 VAULT_CACERT=$pki/ca.crt VAULT_TOKEN
 (cd "$tf" && terraform init -input=false >/dev/null && terraform apply -input=false -auto-approve \
   -var environment="$ENVIRONMENT" -var namespace="$NS" >"$WORK/apply.log" 2>&1) || { tail -30 "$WORK/apply.log" >&2; fail "terraform apply of vault-config"; }
 ok "vault-config applied: $(grep -o 'Apply complete.*' "$WORK/apply.log")"
+
+# The injector must answer before the release's pods are made again, or they start
+# without an agent (its webhook fails open).
+kubectl -n vault rollout status deploy/vault-agent-injector --timeout=300s >/dev/null || fail "the agent injector did not become ready"
 
 # The operator writes the secrets (never Terraform): the in-cluster stores' values.
 vault vault-0 kv put "secret/majid/$ENVIRONMENT" \
