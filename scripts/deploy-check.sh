@@ -33,6 +33,10 @@ if command -v terraform >/dev/null; then
   deploy/terraform/aws/cloud-init/check.sh
   terraform -chdir=deploy/terraform/aws init -backend=false -input=false >/dev/null
   terraform -chdir=deploy/terraform/aws validate
+  terraform -chdir=deploy/terraform/vault-config fmt -check -recursive
+  terraform -chdir=deploy/terraform/vault-config init -backend=false -input=false >/dev/null
+  terraform -chdir=deploy/terraform/vault-config validate
+  deploy/terraform/aws/vault-values-check.sh
 else
   echo "deploy check: terraform not installed, skipped"
 fi

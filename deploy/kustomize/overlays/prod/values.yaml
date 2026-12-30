@@ -27,6 +27,11 @@ secrets:
     enabled: true
     role: majid
     path: secret/data/majid/prod
+    # Vault (deploy/terraform/aws) takes TLS with a certificate from the stores' CA;
+    # Terraform puts that CA in the vault-ca Secret of this namespace.
+    annotations:
+      vault.hashicorp.com/tls-secret: vault-ca
+      vault.hashicorp.com/ca-cert: /vault/tls/ca.crt
 
 networkPolicy:
   # The EMQX cluster in the data namespace calls the MQTT bridge's sign-in port.
