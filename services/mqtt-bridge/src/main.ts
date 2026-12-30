@@ -1,4 +1,4 @@
-import { pino } from "pino";
+import { flushLogs, serviceLogger } from "@majid/telemetry";
 import { createPool } from "@majid/db";
 import { PgDeviceRegistry } from "@majid/devices";
 import { createIdempotentProducer, createKafka, telemetryEncoderFromEnv } from "@majid/kafka";
@@ -9,7 +9,7 @@ import { connectBridge } from "./connect.ts";
 import { EmqxAdmin, RevocationWatch } from "./revocation.ts";
 import { FixVerifier } from "./verify.ts";
 
-const log = pino({ name: "mqtt-bridge" });
+const log = serviceLogger("mqtt-bridge");
 const config = loadConfig();
 const { encoding, schemaId, encode } = await telemetryEncoderFromEnv();
 
@@ -47,7 +47,16 @@ const bridge = new MqttBridge({
   maxBatch: config.maxBatch,
   flushMs: config.flushMs,
   log,
-  ...(verifier ? { verify: (e) => verifier.check(e) } : {}),
+  ...(verifier
+    ? {
+        verify: async (e) => {
+          const refused = await verifier.check(e);
+          // One line per refused fix: the "majid-mqtt-fixes-refused" alert counts them.
+          if (refused) log.warn({ source: e.source, external_id: e.external_id, event_id: e.event_id, reason: refused }, "mqtt fix refused");
+          return refused;
+        },
+      }
+    : {}),
 });
 const client = await connectBridge(bridge, {
   url: config.mqttUrl,
@@ -71,6 +80,7 @@ async function shutdown(signal: string) {
   await producer.disconnect().catch(() => undefined);
   authServer?.close();
   await pool?.end().catch(() => undefined);
+  await flushLogs();
   process.exit(0);
 }
 process.once("SIGINT", () => void shutdown("SIGINT"));

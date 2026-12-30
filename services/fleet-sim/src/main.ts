@@ -1,9 +1,9 @@
+import { flushLogs, serviceLogger } from "@majid/telemetry";
 import mqtt from "mqtt";
-import { pino } from "pino";
 import { loadConfig } from "./config.ts";
 import { Fleet, fixMessage } from "./fleet.ts";
 
-const log = pino({ name: "fleet-sim" });
+const log = serviceLogger("fleet-sim");
 const config = loadConfig();
 const fleet = new Fleet({ ...config });
 
@@ -46,6 +46,7 @@ async function stop(signal: string) {
   log.info({ signal, published }, "stopping");
   clearInterval(timer);
   await client.endAsync().catch(() => undefined);
+  await flushLogs();
   process.exit(0);
 }
 process.once("SIGINT", () => void stop("SIGINT"));

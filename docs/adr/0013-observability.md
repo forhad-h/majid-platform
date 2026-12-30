@@ -65,3 +65,28 @@ be a second stack for the same job.
 - Not yet: app logs (services still log to stdout with pino), so no alert on
   them; spans in the alert engine, live gateway and MQTT bridge; and a production
   webhook (a paging or chat URL is the team's choice).
+
+## Update, 2026-12-30: application logs and alerts on them
+
+The services' own logs went only to stdout, so no alert could watch them. Every
+service now logs through `serviceLogger(name)` in `@majid/telemetry`: pino JSON on
+stdout as before, and with `OTEL_EXPORTER_OTLP_ENDPOINT` set the same lines to the
+Collector as OTLP logs, as `majid-<name>` (bayt-al-hikma 0.19.0's `OtlpLogStream`,
+no logs SDK or new package). Each line carries the active span's `trace_id` and
+`span_id`, so a log line leads to its trace. The Fastify services take the same
+logger. Lines are batched and the queue is bounded; a failed send is dropped after
+one retry, and stdout keeps every line.
+
+Three alerts read them (imported with the shared importer, `make obs-alerts`):
+
+- `majid-app-errors`: a service logged 5 or more ERROR or FATAL lines in 5 minutes.
+- `majid-mqtt-sign-ins-refused`: the bridge refused 20 or more device sign-ins in
+  5 minutes (a revoked device retrying, a certificate that doesn't match its pin, or
+  probing).
+- `majid-mqtt-fixes-refused`: the bridge refused 10 or more fixes in 15 minutes for
+  failing the device checks (signature, revoked device); they are in `telemetry.dlq`.
+
+`npm run obs:alert-check` now fires two rules end to end: a TimescaleDB error line
+fires `majid-database-errors`, and six ERROR lines from a service's logger fire
+`majid-app-errors`. A production webhook for the alerts is still to be set up.
+

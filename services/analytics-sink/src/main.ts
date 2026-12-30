@@ -1,10 +1,10 @@
-import { pino } from "pino";
+import { flushLogs, serviceLogger } from "@majid/telemetry";
 import { clickHouseFromEnv, migrateClickHouse } from "@majid/analytics";
 import { DEFAULT_H3_RESOLUTION } from "@majid/contracts";
 import { createKafka } from "@majid/kafka";
 import { AnalyticsSink } from "./sink.ts";
 
-const log = pino({ name: "analytics-sink" });
+const log = serviceLogger("analytics-sink");
 const clickhouse = clickHouseFromEnv();
 await migrateClickHouse(clickhouse);
 const config = {
@@ -21,6 +21,7 @@ async function shutdown(signal: string) {
   log.info({ signal }, "shutting down");
   clearInterval(timer);
   await sink.stop().catch(() => undefined);
+  await flushLogs();
   process.exit(0);
 }
 process.once("SIGINT", () => void shutdown("SIGINT"));

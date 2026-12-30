@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { startServiceTelemetry } from "@majid/telemetry";
+import { flushLogs, serviceLogger, startServiceTelemetry } from "@majid/telemetry";
 import { Topics } from "@majid/contracts";
 import { PgEdgeSync } from "@majid/edge-sync";
 import { createPool } from "@majid/db";
@@ -64,7 +64,7 @@ const app = buildGateway({
   idempotency,
   isReady: () => connected && brokerAnswered,
   region: regionFromEnv()?.region,
-  logger: { level: process.env.LOG_LEVEL ?? "info" },
+  logger: serviceLogger("ingest-gateway"),
   rateLimiter: redis && config.rateLimitRps > 0 ? new RedisRateLimiter(redis) : undefined,
   rateLimitRps: config.rateLimitRps,
   edgeSync: pool && edgeSyncOn ? new PgEdgeSync(pool) : undefined,
@@ -95,6 +95,7 @@ async function shutdown() {
   redis?.disconnect();
   await pool?.end();
   await telemetry.shutdown().catch(() => {});
+  await flushLogs();
   process.exit(0);
 }
 process.once("SIGINT", () => void shutdown());

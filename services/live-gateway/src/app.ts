@@ -1,4 +1,5 @@
-import Fastify, { type FastifyInstance, type FastifyServerOptions } from "fastify";
+import { fastifyLogging } from "@majid/telemetry";
+import Fastify, { type FastifyBaseLogger, type FastifyInstance, type FastifyServerOptions } from "fastify";
 import websocket from "@fastify/websocket";
 import type { PositionFix, SearchQuery } from "@majid/positions";
 import { SocketAuth, type SocketAuthMode, type TokenVerifier } from "bayt-al-hikma/auth";
@@ -17,7 +18,8 @@ export interface LiveGatewayOptions {
   allowedOrigins?: string[];
   /** Sign-in on the feed (default off). See protocol.ts for the messages. */
   auth?: LiveAuth;
-  logger?: FastifyServerOptions["logger"];
+  /** Logger options, or a logger from `serviceLogger` (its lines also go to the Collector). */
+  logger?: FastifyServerOptions["logger"] | FastifyBaseLogger;
   now?: () => Date;
 }
 
@@ -35,7 +37,7 @@ export interface LiveAuth {
  * and drops connections that stopped answering pings.
  */
 export async function buildLiveGateway(opts: LiveGatewayOptions): Promise<FastifyInstance> {
-  const app = Fastify({ logger: opts.logger ?? false });
+  const app = Fastify({ ...fastifyLogging(opts.logger) });
   const flushMs = opts.flushMs ?? 200;
   const heartbeatMs = opts.heartbeatMs ?? 10_000;
   const now = opts.now ?? (() => new Date());

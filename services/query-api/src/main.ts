@@ -1,5 +1,5 @@
 import { createPool } from "@majid/db";
-import { startServiceTelemetry } from "@majid/telemetry";
+import { flushLogs, serviceLogger, startServiceTelemetry } from "@majid/telemetry";
 import { PgEdgeSync } from "@majid/edge-sync";
 import { DEFAULT_H3_RESOLUTION } from "@majid/contracts";
 import { createRedis, PositionCache } from "@majid/positions";
@@ -46,7 +46,7 @@ const app = buildQueryApi({
   corsOrigins,
   // Sign-in: QUERY_API_AUTH and OIDC_ISSUER (see auth.ts); off without a provider.
   auth: apiAuthFromEnv(),
-  logger: { level: process.env.LOG_LEVEL ?? "info" },
+  logger: serviceLogger("query-api"),
 });
 await app.listen({ host: "0.0.0.0", port });
 
@@ -55,6 +55,7 @@ async function shutdown() {
   await pool.end();
   redis?.disconnect();
   await telemetry.shutdown().catch(() => {});
+  await flushLogs();
   process.exit(0);
 }
 process.once("SIGINT", () => void shutdown());

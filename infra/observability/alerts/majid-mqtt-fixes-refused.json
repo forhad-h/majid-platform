@@ -1,0 +1,20 @@
+{
+  "name": "majid-mqtt-fixes-refused",
+  "description": "The MQTT bridge refused 10 or more fixes in 15 minutes for failing its device checks (a missing or forged signature, or a revoked device's topic). They are in telemetry.dlq with the reason; check the device's key and whether someone else publishes as it.",
+  "stream_type": "logs",
+  "stream_name": "default",
+  "is_real_time": false,
+  "query_condition": {
+    "type": "sql",
+    "sql": "SELECT count(*) AS refused FROM \"default\" WHERE service_name = 'majid-mqtt-bridge' AND body = 'mqtt fix refused' HAVING count(*) >= 10"
+  },
+  "trigger_condition": {
+    "period": 15,
+    "operator": ">=",
+    "threshold": 1,
+    "frequency": 5,
+    "frequency_type": "minutes",
+    "silence": 60
+  },
+  "enabled": true
+}
