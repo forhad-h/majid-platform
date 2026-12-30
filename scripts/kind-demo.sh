@@ -109,6 +109,8 @@ mqtt_device_check() {
   devices revoke "$id" --actor kind-demo >/dev/null || fail "could not revoke $id"
   for _ in $(seq 1 30); do kubectl logs mqtt-van 2>/dev/null | grep -q closed && break; sleep 1; done
   kubectl logs mqtt-van 2>/dev/null | grep -q closed || fail "the revoked device stayed connected"
+  # The bridge writes the audit row just after closing the connection.
+  for _ in $(seq 1 10); do devices audit "$id" | grep -q device.disconnected && break; sleep 1; done
   devices audit "$id" | grep -q device.disconnected || fail "the audit log has no device.disconnected for $id"
   ok "MQTT: revoked while connected, the bridge disconnected it after $((SECONDS - revoked_at)) s (audit: device.disconnected)"
   kubectl delete pod mqtt-van --wait=false >/dev/null
