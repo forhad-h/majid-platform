@@ -40,4 +40,6 @@ spec:
               step packages/kafka/src/cli/register-schemas.ts
               step packages/analytics/src/cli/migrate.ts
           env: {{- include "majid.env" . | nindent 12 }}
+          {{- include "majid.storeCaMount" . | nindent 10 }}
+      {{- include "majid.storeCaVolume" . | nindent 6 }}
 {{- end }}

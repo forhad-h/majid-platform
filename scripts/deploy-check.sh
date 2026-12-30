@@ -2,8 +2,8 @@
 # Plan 15: checks the deployment files without a cluster. The Helm chart lints and
 # renders (default, Vault and no-infra settings); every rendered manifest, the
 # Kustomize overlays and the Argo CD apps validate against the Kubernetes schemas
-# (kubeconform); the Terraform is formatted and valid (skipped if terraform or the
-# provider registry is missing).
+# (kubeconform); the Terraform is formatted and valid and the stores' boot scripts
+# render and pass shellcheck (skipped if terraform or the provider registry is missing).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 CRDS='https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json'
@@ -16,6 +16,9 @@ helm template majid deploy/helm/majid --set secrets.vault.enabled=true | conform
 helm template majid deploy/helm/majid --set infra.emqx.enabled=true --set infra.emqx.deviceListener.enabled=true \
   --set infra.emqx.deviceListener.certSecret=majid-device-certs --set services.mqtt-bridge.enabled=true | conform -
 helm template majid deploy/helm/majid -f deploy/kustomize/overlays/prod/values.yaml | conform -
+# With the stores' CA from Terraform (external.storeCaCert), mounted in every pod.
+helm template majid deploy/helm/majid -f deploy/kustomize/overlays/prod/values.yaml \
+  --set-file external.storeCaCert=deploy/helm/majid/ci/store-ca-example.crt | conform -
 helm template majid deploy/helm/majid -f deploy/kustomize/overlays/prod/values.yaml -f deploy/helm/majid/values-region-example.yaml | conform -
 for overlay in dev prod; do
   kubectl kustomize --enable-helm deploy/kustomize/overlays/$overlay | conform -
@@ -27,6 +30,7 @@ kubeconform -strict -summary -ignore-missing-schemas deploy/chaos/*.yaml
 
 if command -v terraform >/dev/null; then
   terraform -chdir=deploy/terraform/aws fmt -check -recursive
+  deploy/terraform/aws/cloud-init/check.sh
   terraform -chdir=deploy/terraform/aws init -backend=false -input=false >/dev/null
   terraform -chdir=deploy/terraform/aws validate
 else

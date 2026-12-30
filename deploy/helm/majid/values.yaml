@@ -91,6 +91,10 @@ external:
   redisUrl: ""
   clickhouseUrl: ""
   mqttUrl: ""
+  # PEM of a private CA the external stores' certificates come from (Terraform's
+  # store_ca_cert output). Set: every service trusts it (NODE_EXTRA_CA_CERTS), so
+  # DATABASE_URL can say sslmode=verify-full and clickhouseUrl can be https.
+  storeCaCert: ""
 
 # Secrets: DATABASE_URL and CLICKHOUSE_PASSWORD, and with the MQTT bridge
 # MQTT_SERVICE_USERS (name:password:role,...) and MQTT_BRIDGE_PASSWORD.

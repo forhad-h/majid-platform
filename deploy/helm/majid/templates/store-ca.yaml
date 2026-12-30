@@ -1,0 +1,11 @@
+{{- if .Values.external.storeCaCert }}
+# The external stores' CA (Terraform's store_ca_cert): a public certificate, not a secret.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Release.Name }}-store-ca
+  labels: {{- include "majid.labels" . | nindent 4 }}
+data:
+  ca.crt: |
+    {{- .Values.external.storeCaCert | nindent 4 }}
+{{- end }}

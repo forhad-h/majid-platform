@@ -10,12 +10,14 @@ webImage:
 infra:
   enabled: false
 external:
-  # Fill from `terraform output` (msk_bootstrap_brokers, redis_url); TimescaleDB,
-  # ClickHouse and the schema registry run as managed or separately operated services.
+  # Fill from `terraform output` (msk_bootstrap_brokers, redis_url, clickhouse_url,
+  # and store_ca_cert as storeCaCert); the schema registry runs separately.
+  # DATABASE_URL (terraform output database_url) and the store passwords (the
+  # stores_secret_arn secret) go into the Vault path below.
   kafkaBrokers: REPLACE_WITH_MSK_BOOTSTRAP_BROKERS
   schemaRegistryUrl: http://schema-registry.data.svc:8081
   redisUrl: REPLACE_WITH_ELASTICACHE_URL
-  clickhouseUrl: http://clickhouse.data.svc:8123
+  clickhouseUrl: REPLACE_WITH_TERRAFORM_CLICKHOUSE_URL
   mqttUrl: mqtt://emqx.data.svc:1883
 
 secrets:
