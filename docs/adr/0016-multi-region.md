@@ -28,8 +28,8 @@ CI); the chart takes the same settings for real clusters.
    set, the writer, the position cache and the analytics sink read the local topic
    and every copy (`telemetryTopics()`), so every region stores and shows the whole
    fleet. The alert engine reads only the local topic, so one fix raises its alerts
-   once, in the region that took it. Geofence and device changes (`state.changes`)
-   stay regional for now; vehicle state is shared (decision 9).
+   once, in the region that took it. Vehicle state (decision 9) and geofence and
+   device changes (decision 10) are shared.
 4. **Duplicates are harmless.** A batch whose answer was lost just before a
    failover can be accepted by two regions (each keeps its own idempotency keys).
    Telemetry is stored once per (asset, time), so the copy is dropped on insert.
@@ -73,6 +73,24 @@ CI); the chart takes the same settings for real clusters.
    regions demo edits the van's state in region a before the outage and in region b
    during it, and checks that all three regions end with both edits. The chart runs
    it as `services.state-mirror` (off unless enabled, as in the region example).
+10. **Geofences and devices are shared, last writer wins (2026-12-30).** Their
+    changes already go through the outbox on `state.changes`; MirrorMaker 2 now
+    copies that topic too, and the state mirror applies the other regions' copies
+    (`PgGeofenceStore.applyRemote`, `PgDeviceRegistry.applyRemote`). Every change
+    carries a version, the time it was made and the region that made it, and each
+    region keeps the last version it made or applied per record in
+    `entity_versions`. A copy is applied only when it is newer (`supersedes` from
+    `bayt-al-hikma/failover` 0.20.0; a tie on time goes to the larger region name),
+    so every region ends with the same record whatever order copies arrive in. A
+    local change is given a version newer than any held for the record, so a clock
+    behind another region's can't make it lose. A delete keeps its version as a
+    tombstone, so a late copy of an older update can't bring the record back.
+    Applied copies are not published again, and the audit log records them with
+    `region:<name>` as the actor. The origin is taken from the topic the copy came
+    on, not from the event. A device copy whose source and vehicle id belong to
+    another device in this region is skipped and logged. The regions demo draws a
+    geofence and registers a van in region a, renames the geofence and revokes the
+    van in region b while a is down, and checks that all three regions agree.
 
 ## Consequences
 
@@ -88,9 +106,12 @@ CI); the chart takes the same settings for real clusters.
 - Each region runs its own schema registry. Records carry the publishing region's
   schema id, and readers decode Protobuf without asking the registry, so this works
   today; a shared or replicated registry is still a gap.
-- Geofences and devices are written per region. A device must be registered in
-  every region it may fail over to (the demo does this); replicating
-  `state.changes` is the next step. Vehicle state converges everywhere, usually
+- Geofences and devices registered in one region reach the others, so a device no
+  longer has to be registered in every region it may fail over to. Last writer
+  wins on the whole record: two regions changing different fields of one geofence
+  at once keep only the later change. A revocation reaches the other regions within
+  a second or so, then up to the registry cache's 30 seconds in their gateways.
+  Vehicle state converges everywhere, usually
   within a second of the edit; two regions editing the same field at once end with
   one value in every region, and the other kept as a conflict (ADR 0012).
 - The Terraform describes one region; three regions in AWS (MSK in each, Route 53

@@ -87,11 +87,21 @@ export function remoteVehicleStateTopics(env: NodeJS.ProcessEnv = process.env): 
   return r ? regionalTopics(Topics.VehicleState, r.region, r.regions).filter((t) => t !== Topics.VehicleState) : [];
 }
 
+/**
+ * The copies of the other regions' geofence and device changes (`a.state.changes`),
+ * which a region's state mirror applies; empty with one region.
+ */
+export function remoteStateChangeTopics(env: NodeJS.ProcessEnv = process.env): string[] {
+  const r = regionFromEnv(env);
+  return r ? regionalTopics(Topics.StateChanges, r.region, r.regions).filter((t) => t !== Topics.StateChanges) : [];
+}
+
 /** The topic layout to create: the dev topics plus, with several regions, the copies MirrorMaker 2 fills. */
 export function topicLayout(env: NodeJS.ProcessEnv = process.env): Record<string, TopicSettings> {
   const layout: Record<string, TopicSettings> = { ...DevTopicConfig };
   for (const t of telemetryTopics(env)) layout[t] ??= DevTopicConfig[Topics.TelemetryRaw];
   for (const t of remoteVehicleStateTopics(env)) layout[t] ??= DevTopicConfig[Topics.VehicleState];
+  for (const t of remoteStateChangeTopics(env)) layout[t] ??= DevTopicConfig[Topics.StateChanges];
   return layout;
 }
 

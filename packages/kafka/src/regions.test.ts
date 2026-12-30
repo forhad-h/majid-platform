@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { regionFromEnv, remoteVehicleStateTopics, telemetryTopics, topicLayout } from "./index.ts";
+import { regionFromEnv, remoteStateChangeTopics, remoteVehicleStateTopics, telemetryTopics, topicLayout } from "./index.ts";
 
 describe("regions (plan 16)", () => {
   it("is one region with nothing set", () => {
@@ -24,6 +24,8 @@ describe("regions (plan 16)", () => {
     const layout = topicLayout(env);
     expect(layout["c.vehicle.state"]).toEqual(layout["vehicle.state"]);
     expect(layout["b.vehicle.state"]).toBeUndefined();
+    expect(remoteStateChangeTopics(env)).toEqual(["a.state.changes", "c.state.changes"]);
+    expect(layout["a.state.changes"]).toEqual(layout["state.changes"]);
   });
 
   it("refuses a region missing from the list", () => {

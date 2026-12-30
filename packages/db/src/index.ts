@@ -14,3 +14,4 @@ export function createPool(connectionString = databaseUrlFromEnv(), max = 10): p
 export * from "./migrate.ts";
 export * from "./outbox.ts";
 export * from "./audit.ts";
+export * from "./replication.ts";

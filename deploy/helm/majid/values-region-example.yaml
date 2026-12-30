@@ -17,17 +17,17 @@ region:
       ap.bootstrap.servers = b-1.majid-ap.kafka.ap-southeast-1.amazonaws.com:9094
       
       eu->us.enabled = true
-      eu->us.topics = telemetry\.raw,vehicle\.state
+      eu->us.topics = telemetry\.raw,vehicle\.state,state\.changes
       eu->ap.enabled = true
-      eu->ap.topics = telemetry\.raw,vehicle\.state
+      eu->ap.topics = telemetry\.raw,vehicle\.state,state\.changes
       us->eu.enabled = true
-      us->eu.topics = telemetry\.raw,vehicle\.state
+      us->eu.topics = telemetry\.raw,vehicle\.state,state\.changes
       us->ap.enabled = true
-      us->ap.topics = telemetry\.raw,vehicle\.state
+      us->ap.topics = telemetry\.raw,vehicle\.state,state\.changes
       ap->eu.enabled = true
-      ap->eu.topics = telemetry\.raw,vehicle\.state
+      ap->eu.topics = telemetry\.raw,vehicle\.state,state\.changes
       ap->us.enabled = true
-      ap->us.topics = telemetry\.raw,vehicle\.state
+      ap->us.topics = telemetry\.raw,vehicle\.state,state\.changes
       
       replication.policy.class = org.apache.kafka.connect.mirror.DefaultReplicationPolicy
       replication.factor = 3
