@@ -1,4 +1,3 @@
-import { flushLogs, serviceLogger } from "@majid/telemetry";
 import { createRedis, PositionCache } from "@majid/positions";
 import { buildLiveGateway } from "./app.ts";
 import { liveAuthFromEnv } from "./auth.ts";
@@ -23,7 +22,7 @@ const app = await buildLiveGateway({
   ping: () => cache.ping(),
   allowedOrigins,
   auth: liveAuthFromEnv(),
-  logger: serviceLogger("live-gateway"),
+  logger: { level: process.env.LOG_LEVEL ?? "info" },
 });
 await app.listen({ host: "0.0.0.0", port });
 
@@ -34,7 +33,6 @@ async function shutdown() {
   await app.close();
   subscriber.disconnect();
   redis.disconnect();
-  await flushLogs();
   process.exit(0);
 }
 process.once("SIGINT", () => void shutdown());

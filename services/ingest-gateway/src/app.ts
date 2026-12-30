@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
-import { SpanKind, SpanStatusCode, context, getTracer, instrumentFastify, lazyCounter, trace, traceHeaders, fastifyLogging } from "@majid/telemetry";
+import { SpanKind, SpanStatusCode, context, getTracer, instrumentFastify, lazyCounter, trace, traceHeaders } from "@majid/telemetry";
 import { parseSyncRequest, SyncRejected, type PgEdgeSync } from "@majid/edge-sync";
-import Fastify, { type FastifyBaseLogger, type FastifyInstance, type FastifyRequest, type FastifyServerOptions } from "fastify";
+import Fastify, { type FastifyInstance, type FastifyRequest, type FastifyServerOptions } from "fastify";
 import {
   assetKey,
   encodeTelemetryMessage,
@@ -86,8 +86,7 @@ export interface GatewayOptions {
   /** This gateway's region (plan 16), echoed in /readyz and accepted responses so clients see where they landed. */
   region?: string;
   maxBatch?: number;
-  /** Logger options, or a logger from `serviceLogger` (its lines also go to the Collector). */
-  logger?: FastifyServerOptions["logger"] | FastifyBaseLogger;
+  logger?: FastifyServerOptions["logger"];
   /** Fastify's https options for mTLS (see main.ts); the gateway itself only reads the peer certificate. */
   https?: FastifyServerOptions & { https: object };
   /**
@@ -125,7 +124,7 @@ const eventsCounter = lazyCounter("@majid/ingest-gateway", "majid.gateway.events
 });
 
 export function buildGateway(opts: GatewayOptions): FastifyInstance {
-  const app = Fastify({ ...(opts.https ?? {}), ...fastifyLogging(opts.logger), bodyLimit: 2 * 1024 * 1024 });
+  const app = Fastify({ ...(opts.https ?? {}), logger: opts.logger ?? false, bodyLimit: 2 * 1024 * 1024 });
   const maxBatch = opts.maxBatch ?? 1000;
   const encode = opts.encode ?? encodeTelemetryMessage;
   instrumentFastify(app, "@majid/ingest-gateway");

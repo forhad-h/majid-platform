@@ -1,4 +1,5 @@
-import { flushLogs, serviceLogger, startServiceTelemetry } from "@majid/telemetry";
+import { pino } from "pino";
+import { startServiceTelemetry } from "@majid/telemetry";
 import { createPool, PgOutboxStore } from "@majid/db";
 import { createKafka, ensureTopics } from "@majid/kafka";
 import { OutboxRelay } from "bayt-al-hikma/outbox";
@@ -8,7 +9,7 @@ import { KafkaOutboxSink } from "./sink.ts";
 // First: spans and metrics (OTLP to the Collector when OTEL_EXPORTER_OTLP_ENDPOINT is set).
 const telemetry = startServiceTelemetry("majid-outbox-relay");
 
-const log = serviceLogger("outbox-relay");
+const log = pino({ name: "outbox-relay" });
 const env = process.env;
 const batchSize = Number(env.OUTBOX_BATCH ?? 500);
 const idleMs = Number(env.OUTBOX_IDLE_MS ?? 200);
@@ -75,7 +76,6 @@ async function shutdown(signal: string) {
   lockClient.release();
   await pool.end().catch((e) => log.error(e));
   await telemetry.shutdown().catch(() => {});
-  await flushLogs();
   process.exit(0);
 }
 process.once("SIGINT", () => void shutdown("SIGINT"));

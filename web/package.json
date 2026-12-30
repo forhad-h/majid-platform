@@ -13,7 +13,7 @@
     "@deck.gl/core": "~9.4.2",
     "@deck.gl/layers": "~9.4.2",
     "@deck.gl/mapbox": "~9.4.2",
-    "bayt-al-hikma": "https://github.com/forhad-h/bayt-al-hikma/releases/download/v0.19.0/bayt-al-hikma-0.19.0.tgz",
+    "bayt-al-hikma": "https://github.com/forhad-h/bayt-al-hikma/releases/download/v0.18.0/bayt-al-hikma-0.18.0.tgz",
     "maplibre-gl": "^6.22.0",
     "oidc-client-ts": "^3.5.0",
     "react": "^18.3.1",

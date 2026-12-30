@@ -1,4 +1,4 @@
-import { flushLogs, serviceLogger } from "@majid/telemetry";
+import { pino } from "pino";
 import { createPool } from "@majid/db";
 import { createKafka } from "@majid/kafka";
 import { createRedis, PositionCache } from "@majid/positions";
@@ -6,7 +6,7 @@ import { loadConfig } from "./config.ts";
 import { PositionCacheUpdater } from "./updater.ts";
 import { warmFromDatabase } from "./warm.ts";
 
-const log = serviceLogger("position-cache");
+const log = pino({ name: "position-cache" });
 const config = loadConfig();
 const redis = createRedis();
 const cache = new PositionCache(redis);
@@ -51,7 +51,6 @@ async function shutdown(signal: string) {
   clearInterval(statsTimer);
   await updater.stop().catch((e) => log.error(e));
   redis.disconnect();
-  await flushLogs();
   process.exit(0);
 }
 process.once("SIGINT", () => void shutdown("SIGINT"));
