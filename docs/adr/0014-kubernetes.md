@@ -80,3 +80,27 @@ and HTTPS outside private ranges for the OIDC issuer. Anything else a deployment
 adds (OpenSky live, other regions' brokers for MirrorMaker 2, a paging webhook)
 goes in that list. The kind demo checks that a pod of the release can no longer
 reach a server outside it, while a pod outside the release can.
+
+## Update, 2026-12-30: the fleet broker's device listener in the chart
+
+`infra.emqx.deviceListener` turns on the in-cluster EMQX's mTLS listener (8883), as
+in the dev stack: a vehicle needs a certificate from the device CA, its common name
+becomes the MQTT username, and the MQTT bridge decides at sign-in (registered,
+active) and per topic. `certSecret` names a Secret with `ca.crt` (the device CA),
+`tls.crt` and `tls.key` (the broker's own certificate). A `-emqx-devices` Service
+(type and annotations in values, ClusterIP by default) exposes 8883, and a network
+policy lets `networkPolicy.mqttDevicesFrom` (anywhere when empty) reach that port
+and no other broker port. Without the listener the broker's default TLS listener is
+off.
+
+`infra.emqx.adminApi` (on by default) loads an API key into the broker from the
+release secret (`EMQX_API_KEYS`, a bootstrap line `key:secret:administrator`) and
+gives every service `MQTT_ADMIN_URL`, `MQTT_ADMIN_KEY` and `MQTT_ADMIN_SECRET`, so
+the bridge's revocation watch (ADR 0006) runs in the cluster too. An existing
+secret needs those three keys when the in-cluster broker is on.
+
+The kind demo now installs the broker and the bridge with the listener, using the
+dev PKI as the Secret. A registered device connects from a pod with its
+certificate, its fix reaches the query API, and when it is revoked while
+connected the bridge disconnects it and the audit log records `device.disconnected`.
+

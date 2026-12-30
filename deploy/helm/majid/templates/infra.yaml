@@ -19,14 +19,34 @@
 }}
 {{- if .Values.infra.emqx.enabled }}
 {{- /* No anonymous clients: EMQX asks the MQTT bridge who may connect and publish. */ -}}
+{{- $emqx := .Values.infra.emqx }}
 {{- $auth := printf "http://%s-mqtt-bridge:8096/mqtt" .Release.Name }}
-{{- $stores = append $stores (dict "name" "emqx" "image" .Values.infra.emqx.image "ports" (list 1883) "memory" "512Mi"
-    "env" (dict
+{{- $env := dict
       "EMQX_AUTHENTICATION" (printf "[{mechanism = password_based, backend = http, method = post, url = \"%s/authn\", body = {username = \"${username}\", password = \"${password}\", cn = \"${cert_common_name}\", clientid = \"${clientid}\"}}]" $auth)
       "EMQX_AUTHORIZATION__NO_MATCH" "deny"
       "EMQX_AUTHORIZATION__CACHE__TTL" "10s"
       "EMQX_AUTHORIZATION__SOURCES" (printf "[{type = http, method = post, url = \"%s/authz\", body = {username = \"${username}\", topic = \"${topic}\", action = \"${action}\"}}]" $auth)
-      "EMQX_MQTT__PEER_CERT_AS_USERNAME" "cn")
+      "EMQX_MQTT__PEER_CERT_AS_USERNAME" "cn" }}
+{{- $ports := list 1883 }}
+{{- $secretMounts := list }}
+{{- if $emqx.deviceListener.enabled }}
+{{- $_ := required "infra.emqx.deviceListener.certSecret: a Secret with ca.crt, tls.crt and tls.key" $emqx.deviceListener.certSecret }}
+{{- $_ := set $env "EMQX_LISTENERS__SSL__DEFAULT__SSL_OPTIONS__CACERTFILE" "/certs/ca.crt" }}
+{{- $_ := set $env "EMQX_LISTENERS__SSL__DEFAULT__SSL_OPTIONS__CERTFILE" "/certs/tls.crt" }}
+{{- $_ := set $env "EMQX_LISTENERS__SSL__DEFAULT__SSL_OPTIONS__KEYFILE" "/certs/tls.key" }}
+{{- $_ := set $env "EMQX_LISTENERS__SSL__DEFAULT__SSL_OPTIONS__VERIFY" "verify_peer" }}
+{{- $_ := set $env "EMQX_LISTENERS__SSL__DEFAULT__SSL_OPTIONS__FAIL_IF_NO_PEER_CERT" "true" }}
+{{- $ports = append $ports 8883 }}
+{{- $secretMounts = append $secretMounts (dict "name" "device-certs" "secret" $emqx.deviceListener.certSecret "path" "/certs") }}
+{{- else }}
+{{- $_ := set $env "EMQX_LISTENERS__SSL__DEFAULT__ENABLE" "false" }}
+{{- end }}
+{{- if $emqx.adminApi }}
+{{- $_ := set $env "EMQX_API_KEY__BOOTSTRAP_FILE" "/opt/emqx/etc/majid/api-keys.txt" }}
+{{- $ports = append $ports 18083 }}
+{{- $secretMounts = append $secretMounts (dict "name" "api-keys" "secret" (include "majid.secretName" .) "path" "/opt/emqx/etc/majid" "items" (list (dict "key" "EMQX_API_KEYS" "path" "api-keys.txt"))) }}
+{{- end }}
+{{- $stores = append $stores (dict "name" "emqx" "image" $emqx.image "ports" $ports "memory" "512Mi" "env" $env "secretMounts" $secretMounts
     "probe" (dict "tcpSocket" (dict "port" 1883))) }}
 {{- end }}
 {{- range $s := $stores }}
@@ -74,15 +94,33 @@ spec:
           resources:
             requests: { cpu: 100m, memory: {{ $s.memory }} }
             limits: { memory: {{ $s.memory }} }
-          {{- if $s.mount }}
+          {{- if or $s.mount $s.secretMounts }}
           volumeMounts:
+            {{- if $s.mount }}
             - name: data
               mountPath: {{ $s.mount }}
+            {{- end }}
+            {{- range $m := $s.secretMounts }}
+            - name: {{ $m.name }}
+              mountPath: {{ $m.path }}
+              readOnly: true
+            {{- end }}
           {{- end }}
-      {{- if and $s.mount (not $root.Values.infra.persistence.enabled) }}
+      {{- $emptyData := and $s.mount (not $root.Values.infra.persistence.enabled) }}
+      {{- if or $emptyData $s.secretMounts }}
       volumes:
+        {{- if $emptyData }}
         - name: data
           emptyDir: {}
+        {{- end }}
+        {{- range $m := $s.secretMounts }}
+        - name: {{ $m.name }}
+          secret:
+            secretName: {{ $m.secret }}
+            {{- with $m.items }}
+            items: {{- toYaml . | nindent 14 }}
+            {{- end }}
+        {{- end }}
       {{- end }}
   {{- if and $s.mount $root.Values.infra.persistence.enabled }}
   volumeClaimTemplates:
@@ -115,4 +153,27 @@ spec:
       port: {{ $p }}
     {{- end }}
 {{- end }}
+{{- end }}
+{{- if and .Values.infra.enabled .Values.infra.emqx.enabled .Values.infra.emqx.deviceListener.enabled }}
+---
+# Vehicles reach the broker's mTLS listener here (LoadBalancer or NodePort in a
+# real cluster); the other broker ports stay on the release's own Service.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .Release.Name }}-emqx-devices
+  labels:
+    {{- include "majid.labels" . | nindent 4 }}
+    app.kubernetes.io/name: emqx
+  {{- with .Values.infra.emqx.deviceListener.service.annotations }}
+  annotations: {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  type: {{ .Values.infra.emqx.deviceListener.service.type }}
+  selector:
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/name: emqx
+  ports:
+    - name: mqtts
+      port: 8883
 {{- end }}

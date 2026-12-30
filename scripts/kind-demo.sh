@@ -25,9 +25,18 @@ fi
 kind load docker-image --name "$CLUSTER" "majid-services:$TAG" "majid-web:$TAG"
 ok "images loaded"
 
+# The fleet broker's device listener needs the device CA and a broker certificate:
+# the dev PKI (scripts/dev-pki.sh), as a Secret.
+[[ -f .tmp/pki/device-ca.crt ]] || scripts/dev-pki.sh init >/dev/null
+kubectl create secret generic majid-device-certs --dry-run=client -o yaml \
+  --from-file=ca.crt=.tmp/pki/device-ca.crt --from-file=tls.crt=.tmp/pki/gateway.crt --from-file=tls.key=.tmp/pki/gateway.key |
+  kubectl apply -f - >/dev/null
+
 helm upgrade --install "$RELEASE" deploy/helm/majid \
   --set image.tag="$TAG" --set webImage.tag="$TAG" \
   --set web.oidc.issuer=https://sso.example.test/realms/majid \
+  --set infra.emqx.enabled=true --set services.mqtt-bridge.enabled=true \
+  --set infra.emqx.deviceListener.enabled=true --set infra.emqx.deviceListener.certSecret=majid-device-certs \
   --wait --wait-for-jobs --timeout 15m || fail "helm install did not become ready"
 ok "helm install: $(kubectl get deploy -l app.kubernetes.io/instance="$RELEASE" --no-headers | wc -l) deployments ready"
 
@@ -64,6 +73,47 @@ network_policy_check() {
   ok "network policies: the release's pods reach nothing outside it but DNS"
 }
 
+# A vehicle over MQTT: registered, it connects to the broker's device listener with
+# its certificate and its fix reaches the query API; revoked while connected, the
+# bridge disconnects it within seconds and the audit log says so.
+devices() { kubectl exec "deploy/$RELEASE-mqtt-bridge" -- node --import tsx services/ingest-gateway/src/cli/devices.ts "$@"; }
+mqtt_device_check() {
+  local id=kind-van-mqtt
+  [[ -f .tmp/pki/devices/$id.crt ]] || scripts/dev-pki.sh device "$id" >/dev/null
+  devices add "$id" --source fleet-mqtt --actor kind-demo >/dev/null || fail "could not register $id"
+  # Inside the release (its network policy lets release pods in); the broker's
+  # certificate names localhost, so the client checks it under that name.
+  kubectl run mqtt-van --image="majid-services:$TAG" --image-pull-policy=IfNotPresent --restart=Never \
+    --labels="app.kubernetes.io/instance=$RELEASE,app.kubernetes.io/name=mqtt-van" \
+    --env="CA=$(base64 -w0 .tmp/pki/device-ca.crt)" --env="CERT=$(base64 -w0 ".tmp/pki/devices/$id.crt")" \
+    --env="KEY=$(base64 -w0 ".tmp/pki/devices/$id.key")" --command -- node -e "
+      const mqtt = require('mqtt');
+      const b = (v) => Buffer.from(process.env[v], 'base64');
+      const c = mqtt.connect('mqtts://$RELEASE-emqx:8883', { ca: b('CA'), cert: b('CERT'), key: b('KEY'), servername: 'localhost',
+        clientId: '$id-1', protocolVersion: 5, reconnectPeriod: 0, connectTimeout: 15000 });
+      c.on('connect', () => { console.log('connected');
+        setInterval(() => c.publish('fleet/$id/telemetry', JSON.stringify({ lat: 47.38, lon: 8.53, ts: new Date().toISOString() }), { qos: 1 }), 1000); });
+      c.on('error', (e) => { console.log('error ' + e.message); process.exit(3); });
+      c.on('close', () => { console.log('closed'); process.exit(0); });
+      setTimeout(() => process.exit(4), 120000);" >/dev/null
+  for _ in $(seq 1 60); do kubectl logs mqtt-van 2>/dev/null | grep -q connected && break; sleep 2; done
+  kubectl logs mqtt-van 2>/dev/null | grep -q connected || { kubectl logs mqtt-van >&2 || true; fail "a registered device could not connect to the device listener"; }
+  ok "MQTT: a registered device connected to the broker's device listener with its certificate"
+  for _ in $(seq 1 30); do
+    curl -fsS "localhost:18090/v1/assets/latest?bbox=8.5,47.3,8.6,47.4" | grep -q "\"asset_key\":\"fleet-mqtt:$id\"" && break
+    sleep 2
+  done
+  curl -fsS "localhost:18090/v1/assets/latest?bbox=8.5,47.3,8.6,47.4" | grep -q "\"asset_key\":\"fleet-mqtt:$id\"" || fail "the device's fix never reached the query API"
+  ok "MQTT: its fix went through the bridge to the query API"
+  local revoked_at=$SECONDS
+  devices revoke "$id" --actor kind-demo >/dev/null || fail "could not revoke $id"
+  for _ in $(seq 1 30); do kubectl logs mqtt-van 2>/dev/null | grep -q closed && break; sleep 1; done
+  kubectl logs mqtt-van 2>/dev/null | grep -q closed || fail "the revoked device stayed connected"
+  devices audit "$id" | grep -q device.disconnected || fail "the audit log has no device.disconnected for $id"
+  ok "MQTT: revoked while connected, the bridge disconnected it after $((SECONDS - revoked_at)) s (audit: device.disconnected)"
+  kubectl delete pod mqtt-van --wait=false >/dev/null
+}
+
 kubectl port-forward "svc/$RELEASE-ingest-gateway" 18080:8080 >/dev/null 2>&1 &
 pf1=$!
 kubectl port-forward "svc/$RELEASE-query-api" 18090:8090 >/dev/null 2>&1 &
@@ -87,6 +137,7 @@ for _ in $(seq 1 30); do
     ok "map served, its /api reaches the query API"
     curl -fsS localhost:18088/config.js | grep -q '"https://sso.example.test/realms/majid"' || fail "the map's /config.js does not carry the sign-in issuer set at install"
     ok "map reads its sign-in issuer at start (/config.js from the chart's web.oidc.issuer)"
+    mqtt_device_check
     network_policy_check
     exit 0
   fi

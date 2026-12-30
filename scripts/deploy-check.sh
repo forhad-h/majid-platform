@@ -12,6 +12,9 @@ conform() { kubeconform -strict -summary -schema-location default -schema-locati
 helm lint deploy/helm/majid
 helm template majid deploy/helm/majid | conform -
 helm template majid deploy/helm/majid --set secrets.vault.enabled=true | conform -
+# The fleet broker with its device listener and the MQTT bridge, as the kind demo installs them.
+helm template majid deploy/helm/majid --set infra.emqx.enabled=true --set infra.emqx.deviceListener.enabled=true \
+  --set infra.emqx.deviceListener.certSecret=majid-device-certs --set services.mqtt-bridge.enabled=true | conform -
 helm template majid deploy/helm/majid -f deploy/kustomize/overlays/prod/values.yaml | conform -
 helm template majid deploy/helm/majid -f deploy/kustomize/overlays/prod/values.yaml -f deploy/helm/majid/values-region-example.yaml | conform -
 for overlay in dev prod; do

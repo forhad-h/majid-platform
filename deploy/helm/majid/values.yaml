@@ -44,6 +44,10 @@ networkPolicy:
   # EMQX outside the release (external.mqttUrl), for example
   #   - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: data } }
   mqttAuthFrom: []
+  # Who may reach the in-cluster broker's device listener (8883, with
+  # infra.emqx.deviceListener): anywhere when empty, since vehicles connect from
+  # outside the cluster; each still needs a certificate from the device CA.
+  mqttDevicesFrom: []
   egress:
     # Outbound traffic: only the release's own pods, DNS, and `to`.
     enabled: true
@@ -98,6 +102,8 @@ secrets:
     clickhousePassword: majid
     mqttServiceUsers: majid-bridge:majid-bridge-dev:superuser
     mqttBridgePassword: majid-bridge-dev
+    mqttAdminKey: majid-bridge-admin
+    mqttAdminSecret: majid-bridge-admin-dev
   # Vault Agent injection instead of a Secret: the agent writes the same two values
   # as `export` lines to /vault/secrets/env, which every container sources at start.
   vault:
@@ -167,8 +173,10 @@ services:
     health: /healthz
     # Only the broker calls it: release pods and networkPolicy.mqttAuthFrom.
     internal: true
-    # To disconnect devices revoked while connected, set MQTT_ADMIN_URL (EMQX's
-    # REST API) here and MQTT_ADMIN_KEY and MQTT_ADMIN_SECRET in secretEnv.
+    # It disconnects devices revoked while connected through EMQX's REST API:
+    # wired to the in-cluster broker (infra.emqx.adminApi); for one outside the
+    # release set MQTT_ADMIN_URL here and MQTT_ADMIN_KEY and MQTT_ADMIN_SECRET in
+    # secretEnv.
     env: {}
     secretEnv:
       MQTT_SERVICE_USERS: MQTT_SERVICE_USERS
@@ -228,3 +236,18 @@ infra:
   emqx:
     enabled: false
     image: emqx/emqx:5.8.6
+    # Vehicles connect on 8883 with a certificate from the device CA (mTLS); the
+    # certificate's common name is the device id, checked by the MQTT bridge.
+    # certSecret names a Secret with ca.crt (the device CA), tls.crt and tls.key
+    # (the broker's own certificate). The `-emqx-devices` Service exposes 8883.
+    deviceListener:
+      enabled: false
+      certSecret: ""
+      service:
+        type: ClusterIP
+        annotations: {}
+    # EMQX's REST API (18083, inside the release) with an API key, so the bridge
+    # can disconnect devices revoked while connected. The key and secret come from
+    # the release secret: MQTT_ADMIN_KEY, MQTT_ADMIN_SECRET and EMQX_API_KEYS
+    # (`key:secret:administrator`, the broker's bootstrap file).
+    adminApi: true
