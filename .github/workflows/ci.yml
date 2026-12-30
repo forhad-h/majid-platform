@@ -193,6 +193,10 @@ jobs:
         run: scripts/kind-demo.sh
       - name: Chaos Mesh experiments on kind (writer killed, gateway cut off from Kafka)
         run: scripts/chaos-kind.sh
+      - name: Vault on kind (Terraform's chart values, vault-config applied, the release on Vault Agent)
+        env:
+          IMAGE_TAG: ci
+        run: scripts/vault-kind.sh
       - name: Chaos Mesh report
         if: always()
         uses: actions/upload-artifact@v4
@@ -204,6 +208,8 @@ jobs:
         if: failure()
         run: |
           kubectl get pods -o wide
+          kubectl -n vault get pods -o wide || true
+          kubectl -n vault logs -l app.kubernetes.io/name=vault --tail=30 --prefix || true
           kubectl describe pods | tail -200
           kubectl logs -l app.kubernetes.io/part-of=majid --all-containers --tail=50 --prefix || true
 
