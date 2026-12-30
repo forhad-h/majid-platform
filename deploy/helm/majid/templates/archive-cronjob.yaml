@@ -1,0 +1,65 @@
+{{- if .Values.archive.enabled }}
+{{- if not .Values.archive.s3Url }}{{ fail "archive.enabled needs archive.s3Url" }}{{ end }}
+# Nightly: ClickHouse writes each old day to object storage as Parquet (one file per
+# day and source) and records it; a day goes out again only when it gained fixes.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: {{ .Release.Name }}-archive
+  labels:
+    {{- include "majid.labels" . | nindent 4 }}
+    app.kubernetes.io/name: archive
+spec:
+  schedule: {{ .Values.archive.schedule | quote }}
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 2
+      template:
+        metadata:
+          labels:
+            {{- include "majid.labels" . | nindent 12 }}
+            app.kubernetes.io/name: archive
+          {{- with (include "majid.podAnnotations" .) }}
+          annotations:
+            {{- . | nindent 12 }}
+            {{- if $.Values.secrets.vault.enabled }}
+            # A job: the agent writes the secrets once and stays out, or the pod never ends.
+            vault.hashicorp.com/agent-pre-populate-only: "true"
+            {{- end }}
+          {{- end }}
+        spec:
+          restartPolicy: OnFailure
+          {{- with .Values.imagePullSecrets }}
+          imagePullSecrets: {{- toYaml . | nindent 12 }}
+          {{- end }}
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1000
+          containers:
+            - name: archive
+              image: {{ include "majid.image" . }}
+              imagePullPolicy: {{ .Values.image.pullPolicy }}
+              {{- include "majid.run" (dict "root" . "script" "packages/analytics/src/cli/archive.ts") | nindent 14 }}
+              env:
+                {{- include "majid.env" . | nindent 16 }}
+                - name: ARCHIVE_S3_URL
+                  value: {{ .Values.archive.s3Url | quote }}
+                - name: ARCHIVE_AFTER_DAYS
+                  value: {{ .Values.archive.olderThanDays | quote }}
+                {{- if not .Values.secrets.vault.enabled }}
+                {{- range $k := list "ARCHIVE_S3_ACCESS_KEY" "ARCHIVE_S3_SECRET_KEY" }}
+                - name: {{ $k }}
+                  valueFrom:
+                    secretKeyRef:
+                      name: {{ include "majid.secretName" $ }}
+                      key: {{ $k }}
+                      optional: true
+                {{- end }}
+                {{- end }}
+              resources: {{- toYaml .Values.archive.resources | nindent 16 }}
+              {{- include "majid.storeCaMount" . | nindent 14 }}
+          {{- include "majid.storeCaVolume" . | nindent 10 }}
+{{- end }}

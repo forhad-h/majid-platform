@@ -51,7 +51,8 @@ jobs:
         # The dev PKI first: EMQX's device listener (8883) mounts its certificates.
         run: |
           scripts/dev-pki.sh init
-          docker compose -f infra/compose/docker-compose.yml up -d --wait redpanda timescaledb redis emqx clickhouse keycloak
+          docker compose -f infra/compose/docker-compose.yml up -d --wait redpanda timescaledb redis emqx clickhouse keycloak s3
+          docker compose -f infra/compose/docker-compose.yml run --rm s3-init
       - run: npm run db:migrate
       - run: npm run kafka:topics
       - name: Register the telemetry schema (BACKWARD)

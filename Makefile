@@ -20,9 +20,10 @@ install: ## Install Node dependencies
 	npm ci
 
 .PHONY: up
-up: ## Start Redpanda, TimescaleDB, Redis, EMQX and ClickHouse, then migrate, create topics and register schemas
+up: ## Start Redpanda, TimescaleDB, Redis, EMQX, ClickHouse and the archive store, then migrate, create topics and register schemas
 	@test -f .tmp/pki/device-ca.crt || scripts/dev-pki.sh init
-	$(COMPOSE) up -d --wait redpanda timescaledb redis emqx clickhouse
+	$(COMPOSE) up -d --wait redpanda timescaledb redis emqx clickhouse s3
+	$(COMPOSE) run --rm s3-init
 	$(MAKE) migrate topics schema analytics-migrate
 
 .PHONY: down
@@ -48,6 +49,11 @@ topics: ## Create Kafka topics (idempotent)
 .PHONY: analytics-migrate
 analytics-migrate: ## Create the ClickHouse analytics tables and rollups (idempotent)
 	npm run analytics:migrate
+
+.PHONY: archive
+archive: ## Archive fixes older than 30 days from ClickHouse to the object store as Parquet (one file per day and source)
+	ARCHIVE_S3_URL=$${ARCHIVE_S3_URL:-http://s3:9000/majid-archive} ARCHIVE_S3_ACCESS_KEY=$${ARCHIVE_S3_ACCESS_KEY-majid-archive} \
+	  ARCHIVE_S3_SECRET_KEY=$${ARCHIVE_S3_SECRET_KEY-majid-archive-dev} npm run analytics:archive -- $(ARGS)
 
 .PHONY: schema
 schema: ## Register the v2 telemetry schema (Protobuf, BACKWARD) on the schema registry

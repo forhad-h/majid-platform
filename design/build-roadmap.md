@@ -22,7 +22,7 @@ Status key: ✅ done · 🔜 next · ⬜ planned
 | 05 | Protobuf contracts on the schema registry | 1 | ✅ |
 | 06 | MQTT bridge and simulated fleet | 1 | ✅ |
 | 07 | Load test to 100K events/sec | 1 | ✅ (60K/s on one 4-CPU host) |
-| 08 | Retention, compression and analytics store | 2 | ✅ (archive to MinIO left) |
+| 08 | Retention, compression and analytics store | 2 | ✅ (archive to object storage added 2026-12-30) |
 | 09 | Geofences and real-time alerts | 2 | ✅ |
 | 10 | Gateway hardening: mTLS, device identity, shared idempotency | 1 | ✅ (MQTT side left) |
 | 11 | Edge agent: store-and-forward with signed telemetry | 3 | ✅ (Node; Rust later) |
@@ -190,8 +190,9 @@ days; ClickHouse in the dev stack, filled from `telemetry.raw` by
 `services/analytics-sink`, with daily and hourly rollups; `GET /v1/analytics/daily`
 and `/v1/analytics/hourly`. On 50M fixes over 30 days (one 4-CPU machine) the daily
 dashboard answers in about 35 ms and the hourly one in about 0.5 s; CI checks both
-stay under a second on 30M (`npm run bench:analytics`). The S3/MinIO archive of
-older data is left for later: ClickHouse keeps 400 days meanwhile. See
+stay under a second on 30M (`npm run bench:analytics`). Since 2026-12-30
+`npm run analytics:archive` copies days older than 30 to object storage as Parquet,
+one file per day and source; ClickHouse still keeps 400 days. See
 [ADR 0008](../docs/adr/0008-retention-and-analytics.md).
 
 ## 09 · Geofences and real-time alerts ✅

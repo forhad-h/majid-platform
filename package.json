@@ -23,6 +23,7 @@
     "schema:register": "tsx packages/kafka/src/cli/register-schemas.ts",
     "analytics:migrate": "tsx packages/analytics/src/cli/migrate.ts",
     "analytics:rebuild": "tsx packages/analytics/src/cli/rebuild.ts",
+    "analytics:archive": "tsx packages/analytics/src/cli/archive.ts",
     "dev:gateway": "tsx services/ingest-gateway/src/main.ts",
     "devices": "tsx services/ingest-gateway/src/cli/devices.ts",
     "dev:writer": "tsx services/telemetry-writer/src/main.ts",

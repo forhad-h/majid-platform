@@ -98,3 +98,15 @@ variable "store_snapshot_days" {
   type        = number
   default     = 7
 }
+
+variable "archive_infrequent_after_days" {
+  description = "Archive files move to S3 Standard-IA after this many days."
+  type        = number
+  default     = 30
+}
+
+variable "archive_glacier_after_days" {
+  description = "Archive files move to Glacier Instant Retrieval after this many days."
+  type        = number
+  default     = 180
+}

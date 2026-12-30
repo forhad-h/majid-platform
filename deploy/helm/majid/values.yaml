@@ -96,6 +96,20 @@ external:
   # DATABASE_URL can say sslmode=verify-full and clickhouseUrl can be https.
   storeCaCert: ""
 
+# Archive of older fixes (ADR 0008, update of 2026-12-30): a nightly job has
+# ClickHouse write every closed day older than `olderThanDays` to object storage as
+# Parquet, one file per day and source. `s3Url` is the bucket as ClickHouse reaches
+# it. Keys come from the secret's ARCHIVE_S3_ACCESS_KEY and ARCHIVE_S3_SECRET_KEY
+# when present; without them ClickHouse uses its own credentials (an instance role).
+archive:
+  enabled: false
+  schedule: "30 2 * * *"
+  olderThanDays: 30
+  s3Url: ""
+  resources:
+    requests: { cpu: 50m, memory: 128Mi }
+    limits: { memory: 256Mi }
+
 # Secrets: DATABASE_URL and CLICKHOUSE_PASSWORD, and with the MQTT bridge
 # MQTT_SERVICE_USERS (name:password:role,...) and MQTT_BRIDGE_PASSWORD.
 secrets:

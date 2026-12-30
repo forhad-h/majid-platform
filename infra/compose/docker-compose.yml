@@ -164,6 +164,40 @@ services:
       retries: 30
       start_period: 5s
 
+  # Object storage for the archive of older fixes (S3 API). MinIO no longer publishes
+  # images, so the dev stack runs RustFS, an S3-compatible store; the archive speaks
+  # plain S3 and works the same against MinIO or AWS S3.
+  s3:
+    image: rustfs/rustfs:1.1.0
+    environment:
+      RUSTFS_ACCESS_KEY: majid-archive
+      RUSTFS_SECRET_KEY: majid-archive-dev
+    ports:
+      - "${MAJID_S3_PORT:-9000}:9000"
+    volumes:
+      - s3-data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:9000/health >/dev/null"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 5s
+
+  # Makes the archive bucket (run by `make up`; safe to repeat).
+  s3-init:
+    image: amazon/aws-cli:2.27.50
+    profiles: ["setup"]
+    depends_on:
+      s3:
+        condition: service_healthy
+    environment:
+      AWS_ACCESS_KEY_ID: majid-archive
+      AWS_SECRET_ACCESS_KEY: majid-archive-dev
+      AWS_DEFAULT_REGION: us-east-1
+    entrypoint: ["sh", "-c"]
+    command:
+      - aws --endpoint-url http://s3:9000 s3api head-bucket --bucket majid-archive 2>/dev/null || aws --endpoint-url http://s3:9000 s3 mb s3://majid-archive
+
   # Optional web UI for topics and messages: `make console` (http://localhost:8088).
   console:
     image: redpandadata/console:v2.7.2
@@ -182,3 +216,4 @@ volumes:
   redpanda-data:
   timescale-data:
   clickhouse-data:
+  s3-data:
