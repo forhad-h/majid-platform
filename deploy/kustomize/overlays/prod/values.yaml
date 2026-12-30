@@ -61,6 +61,8 @@ config:
   POSITION_STORE: redis
   GATEWAY_IDEMPOTENCY: redis
   GATEWAY_RATE_LIMIT_RPS: "50"
+  # ClickHouse is two replicas (Terraform): the setup job creates replicated tables.
+  CLICKHOUSE_REPLICATED: "1"
   # Query API sign-in: every change needs an access token from this issuer with
   # the dispatcher or admin role, so the audit log records who made it.
   QUERY_API_AUTH: writes

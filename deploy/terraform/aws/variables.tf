@@ -87,6 +87,12 @@ variable "clickhouse_volume_gb" {
   default     = 500
 }
 
+variable "keeper_instance_type" {
+  description = "EC2 instance type for the third ClickHouse Keeper voter (it holds only coordination data)."
+  type        = string
+  default     = "t3.small"
+}
+
 variable "clickhouse_version" {
   description = "ClickHouse release line installed from its apt repository, as in the dev stack."
   type        = string

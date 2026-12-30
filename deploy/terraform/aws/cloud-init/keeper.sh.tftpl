@@ -1,0 +1,78 @@
+#!/bin/bash
+# ClickHouse Keeper voter ${server_id}, first boot (rendered by databases.tf; never
+# applied yet). The third of three Keeper voters (the other two run inside the
+# ClickHouse replicas), so coordination survives losing any one node. It holds only
+# coordination data, on its root disk. Raft between voters is TLS. Safe to run again.
+set -euo pipefail
+exec > >(tee -a /var/log/majid-store.log) 2>&1
+export DEBIAN_FRONTEND=noninteractive
+REGION="${region}"
+SECRET="${secret_arn}"
+VERSION="${version}"
+NODE="${node}"
+
+apt-get update -q
+apt-get install -y -q apt-transport-https ca-certificates curl gnupg jq unzip
+if ! command -v aws >/dev/null; then
+  curl -fsSL https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip -o /tmp/awscli.zip
+  unzip -q -o /tmp/awscli.zip -d /tmp && /tmp/aws/install --update
+fi
+secret() { aws secretsmanager get-secret-value --region "$REGION" --secret-id "$SECRET" --query SecretString --output text | jq -r ".$1"; }
+
+curl -fsSL https://packages.clickhouse.com/rpm/lts/repodata/repomd.xml.key | gpg --dearmor --yes -o /usr/share/keyrings/clickhouse-keyring.gpg
+echo "deb [signed-by=/usr/share/keyrings/clickhouse-keyring.gpg] https://packages.clickhouse.com/deb stable main" > /etc/apt/sources.list.d/clickhouse.list
+apt-get update -q
+pin=$(apt-cache madison clickhouse-keeper | awk -v v="$VERSION." 'index($3, v) == 1 { print $3; exit }')
+[ -n "$pin" ] || { echo "no ClickHouse Keeper $VERSION release in the repository"; exit 1; }
+apt-get install -y -q "clickhouse-keeper=$pin"
+
+install -d -o clickhouse -g clickhouse /var/lib/clickhouse-keeper /etc/clickhouse-keeper/certs
+secret "cert_$NODE" > /etc/clickhouse-keeper/certs/server.crt
+secret "key_$NODE" > /etc/clickhouse-keeper/certs/server.key
+secret ca_cert > /etc/clickhouse-keeper/certs/ca.crt
+chown clickhouse:clickhouse /etc/clickhouse-keeper/certs/*
+chmod 600 /etc/clickhouse-keeper/certs/server.key
+
+cat > /etc/clickhouse-keeper/keeper_config.xml <<'CONFIG'
+<clickhouse>
+  <logger>
+    <level>information</level>
+    <console>true</console>
+  </logger>
+  <listen_host>0.0.0.0</listen_host>
+  <openSSL>
+    <server>
+      <certificateFile>/etc/clickhouse-keeper/certs/server.crt</certificateFile>
+      <privateKeyFile>/etc/clickhouse-keeper/certs/server.key</privateKeyFile>
+      <!-- Keeper's Raft over TLS checks the other voters against this CA. Clients aren't asked for certificates. -->
+      <caConfig>/etc/clickhouse-keeper/certs/ca.crt</caConfig>
+      <verificationMode>none</verificationMode>
+      <disableProtocols>sslv2,sslv3,tlsv1,tlsv1_1</disableProtocols>
+    </server>
+    <client>
+      <caConfig>/etc/clickhouse-keeper/certs/ca.crt</caConfig>
+      <loadDefaultCAFile>false</loadDefaultCAFile>
+      <verificationMode>strict</verificationMode>
+      <disableProtocols>sslv2,sslv3,tlsv1,tlsv1_1</disableProtocols>
+    </client>
+  </openSSL>
+  <keeper_server>
+    <tcp_port_secure>9281</tcp_port_secure>
+    <!-- The VPC is IPv4 only: Raft listens on IPv4. -->
+    <enable_ipv6>false</enable_ipv6>
+    <server_id>${server_id}</server_id>
+    <log_storage_path>/var/lib/clickhouse-keeper/log</log_storage_path>
+    <snapshot_storage_path>/var/lib/clickhouse-keeper/snapshots</snapshot_storage_path>
+    <raft_configuration>
+      <secure>true</secure>
+%{ for i, k in keepers ~}
+      <server><id>${i + 1}</id><hostname>${k}</hostname><port>9234</port></server>
+%{ endfor ~}
+    </raft_configuration>
+  </keeper_server>
+</clickhouse>
+CONFIG
+
+systemctl enable clickhouse-keeper
+systemctl restart clickhouse-keeper
+echo "keeper voter ${server_id} ready"

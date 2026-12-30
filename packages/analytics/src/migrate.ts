@@ -16,9 +16,30 @@ export function splitStatements(sql: string): string[] {
     .filter(Boolean);
 }
 
+/**
+ * For replicated ClickHouse (two replicas sharing a Replicated database, as in
+ * production): every MergeTree family engine becomes its Replicated variant, with
+ * the database's default path and replica name, so rows reach both replicas. The
+ * migration files stay written for one server (the dev stack).
+ */
+export function replicatedEngines(stmt: string): string {
+  return stmt.replace(/\bENGINE\s*=\s*(?!Replicated)((?:Replacing|Aggregating|Summing|Collapsing|VersionedCollapsing)?MergeTree)\b/g, "ENGINE = Replicated$1");
+}
+
+export interface MigrateOptions {
+  /** Use replicated engines (`CLICKHOUSE_REPLICATED=1`). */
+  replicated?: boolean;
+}
+
 /** Applies every statement of every file, in order. Statements are idempotent. */
-export async function migrateClickHouse(ch: ClickHouse, dir = CLICKHOUSE_MIGRATIONS_DIR): Promise<string[]> {
+export async function migrateClickHouse(
+  ch: ClickHouse,
+  dir = CLICKHOUSE_MIGRATIONS_DIR,
+  opts: MigrateOptions = { replicated: process.env.CLICKHOUSE_REPLICATED === "1" },
+): Promise<string[]> {
   const files = (await readdir(dir)).filter((f) => /^\d{4}_[a-z0-9_]+\.sql$/.test(f)).sort();
-  for (const f of files) for (const stmt of splitStatements(await readFile(join(dir, f), "utf8"))) await ch.command(stmt);
+  for (const f of files) {
+    for (const stmt of splitStatements(await readFile(join(dir, f), "utf8"))) await ch.command(opts.replicated ? replicatedEngines(stmt) : stmt);
+  }
   return files;
 }

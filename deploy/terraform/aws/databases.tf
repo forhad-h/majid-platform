@@ -1,7 +1,10 @@
 # TimescaleDB and ClickHouse on EC2 in the private subnets (2026-12-30). RDS has no
-# TimescaleDB, and Timescale Cloud or ClickHouse Cloud need accounts of their own,
-# so each store is one instance with its data on a separate encrypted EBS volume
-# that outlives the instance, snapshotted daily. Both take TLS only, with
+# TimescaleDB, and Timescale Cloud or ClickHouse Cloud need accounts of their own.
+# TimescaleDB is a primary and a hot standby fed by streaming replication;
+# ClickHouse is two replicas behind an internal load balancer, coordinated by
+# ClickHouse Keeper on three nodes (embedded in both replicas, plus a small third).
+# Each store node keeps its data on a separate encrypted EBS volume that outlives
+# the instance, snapshotted daily. Both take TLS only, with
 # certificates from a private CA made here for their names in a private DNS zone
 # (services trust it through NODE_EXTRA_CA_CERTS). Passwords and server keys are
 # made here and kept in Secrets Manager; the instances read them at first boot
@@ -25,11 +28,18 @@ resource "aws_security_group" "stores" {
     security_groups = [aws_eks_cluster.this.vpc_config[0].cluster_security_group_id]
   }
   ingress {
-    description     = "ClickHouse over HTTPS"
+    description     = "ClickHouse over HTTPS, through its load balancer"
     from_port       = 8443
     to_port         = 8443
     protocol        = "tcp"
-    security_groups = [aws_eks_cluster.this.vpc_config[0].cluster_security_group_id]
+    security_groups = [aws_security_group.clickhouse_lb.id]
+  }
+  ingress {
+    description = "Between the store nodes: replication (5432), ClickHouse interserver HTTPS (9010), Keeper over TLS (9281, 9234)"
+    from_port   = 0
+    to_port     = 65535
+    protocol    = "tcp"
+    self        = true
   }
   egress {
     description = "Package mirrors and AWS APIs, through the NAT gateway"
@@ -37,6 +47,27 @@ resource "aws_security_group" "stores" {
     to_port     = 0
     protocol    = "-1"
     cidr_blocks = ["0.0.0.0/0"]
+  }
+}
+
+resource "aws_security_group" "clickhouse_lb" {
+  name        = "${local.name}-clickhouse-lb"
+  description = "The ClickHouse load balancer, reachable from the cluster nodes only"
+  vpc_id      = aws_vpc.this.id
+
+  ingress {
+    description     = "ClickHouse over HTTPS"
+    from_port       = 8443
+    to_port         = 8443
+    protocol        = "tcp"
+    security_groups = [aws_eks_cluster.this.vpc_config[0].cluster_security_group_id]
+  }
+  egress {
+    description = "To the ClickHouse replicas"
+    from_port   = 8443
+    to_port     = 8443
+    protocol    = "tcp"
+    cidr_blocks = [var.vpc_cidr]
   }
 }
 
@@ -51,6 +82,16 @@ resource "random_password" "clickhouse" {
   special = false
 }
 
+resource "random_password" "replication" {
+  length  = 32
+  special = false
+}
+
+resource "random_password" "interserver" {
+  length  = 32
+  special = false
+}
+
 resource "aws_secretsmanager_secret" "stores" {
   name                    = "${local.name}/stores"
   description             = "TimescaleDB and ClickHouse passwords for the majid user"
@@ -59,14 +100,18 @@ resource "aws_secretsmanager_secret" "stores" {
 
 resource "aws_secretsmanager_secret_version" "stores" {
   secret_id = aws_secretsmanager_secret.stores.id
-  secret_string = jsonencode({
-    timescale_password  = random_password.timescale.result
-    clickhouse_password = random_password.clickhouse.result
-    timescale_cert      = tls_locally_signed_cert.store["timescale"].cert_pem
-    timescale_key       = tls_private_key.store["timescale"].private_key_pem
-    clickhouse_cert     = tls_locally_signed_cert.store["clickhouse"].cert_pem
-    clickhouse_key      = tls_private_key.store["clickhouse"].private_key_pem
-  })
+  # Each node reads its own certificate and key (cert_<node>, key_<node>).
+  secret_string = jsonencode(merge(
+    {
+      timescale_password   = random_password.timescale.result
+      clickhouse_password  = random_password.clickhouse.result
+      replication_password = random_password.replication.result
+      interserver_password = random_password.interserver.result
+      ca_cert              = tls_self_signed_cert.store_ca.cert_pem
+    },
+    { for k, _ in local.stores : "cert_${replace(k, "-", "_")}" => tls_locally_signed_cert.store[k].cert_pem },
+    { for k, _ in local.stores : "key_${replace(k, "-", "_")}" => tls_private_key.store[k].private_key_pem },
+  ))
 }
 
 # Private names for the stores, inside the VPC only.
@@ -116,7 +161,8 @@ resource "tls_cert_request" "store" {
   for_each = local.stores
 
   private_key_pem = tls_private_key.store[each.key].private_key_pem
-  dns_names       = [local.store_hosts[each.key]]
+  # ClickHouse replicas also answer for the load balancer's name.
+  dns_names = concat([local.store_hosts[each.key]], startswith(each.key, "clickhouse-") ? [local.clickhouse_host] : [])
   subject {
     common_name = local.store_hosts[each.key]
   }
@@ -132,7 +178,8 @@ resource "tls_locally_signed_cert" "store" {
   ca_cert_pem           = tls_self_signed_cert.store_ca.cert_pem
   validity_period_hours = 24 * 365 * 2
   early_renewal_hours   = 24 * 30
-  allowed_uses          = ["digital_signature", "key_encipherment", "server_auth"]
+  # Client auth too: the store nodes connect to each other (replication, Keeper).
+  allowed_uses = ["digital_signature", "key_encipherment", "server_auth", "client_auth"]
 }
 
 # Each instance may read the store secret and nothing else; SSM gives a shell
@@ -176,25 +223,43 @@ resource "aws_iam_instance_profile" "store" {
 }
 
 locals {
+  # Every store node: its size, subnet (one zone each where it matters) and data volume (0: none).
   stores = {
-    timescale  = { instance_type = var.timescale_instance_type, volume_gb = var.timescale_volume_gb, subnet = 0 }
-    clickhouse = { instance_type = var.clickhouse_instance_type, volume_gb = var.clickhouse_volume_gb, subnet = 1 }
+    timescale           = { instance_type = var.timescale_instance_type, volume_gb = var.timescale_volume_gb, subnet = 0 }
+    "timescale-replica" = { instance_type = var.timescale_instance_type, volume_gb = var.timescale_volume_gb, subnet = 1 }
+    "clickhouse-1"      = { instance_type = var.clickhouse_instance_type, volume_gb = var.clickhouse_volume_gb, subnet = 0 }
+    "clickhouse-2"      = { instance_type = var.clickhouse_instance_type, volume_gb = var.clickhouse_volume_gb, subnet = 1 }
+    "keeper-3"          = { instance_type = var.keeper_instance_type, volume_gb = 0, subnet = 2 }
   }
-  store_hosts = { for k, _ in local.stores : k => "${k}.${local.name}.internal" }
+  volumes         = { for k, v in local.stores : k => v if v.volume_gb > 0 }
+  store_hosts     = { for k, _ in local.stores : k => "${k}.${local.name}.internal" }
+  clickhouse_host = "clickhouse.${local.name}.internal"
+  # Keeper's three voters: both ClickHouse replicas and keeper-3, by Keeper server id.
+  keepers = [local.store_hosts["clickhouse-1"], local.store_hosts["clickhouse-2"], local.store_hosts["keeper-3"]]
+  common = {
+    secret_arn = aws_secretsmanager_secret.stores.arn
+    region     = var.region
+  }
   store_user_data = {
-    timescale = templatefile("${path.module}/cloud-init/timescaledb.sh.tftpl", {
-      secret_arn = aws_secretsmanager_secret.stores.arn
-      region     = var.region
-      volume_id  = aws_ebs_volume.store["timescale"].id
-      pg_major   = var.timescale_postgres_major
-      vpc_cidr   = var.vpc_cidr
-    })
-    clickhouse = templatefile("${path.module}/cloud-init/clickhouse.sh.tftpl", {
-      secret_arn = aws_secretsmanager_secret.stores.arn
-      region     = var.region
-      volume_id  = aws_ebs_volume.store["clickhouse"].id
-      version    = var.clickhouse_version
-    })
+    timescale = templatefile("${path.module}/cloud-init/timescaledb.sh.tftpl", merge(local.common, {
+      volume_id = aws_ebs_volume.store["timescale"].id, pg_major = var.timescale_postgres_major, vpc_cidr = var.vpc_cidr,
+      node      = "timescale", role = "primary", primary_host = local.store_hosts["timescale"],
+    }))
+    "timescale-replica" = templatefile("${path.module}/cloud-init/timescaledb.sh.tftpl", merge(local.common, {
+      volume_id = aws_ebs_volume.store["timescale-replica"].id, pg_major = var.timescale_postgres_major, vpc_cidr = var.vpc_cidr,
+      node      = "timescale_replica", role = "replica", primary_host = local.store_hosts["timescale"],
+    }))
+    "clickhouse-1" = templatefile("${path.module}/cloud-init/clickhouse.sh.tftpl", merge(local.common, {
+      volume_id = aws_ebs_volume.store["clickhouse-1"].id, version = var.clickhouse_version,
+      node      = "clickhouse_1", host = local.store_hosts["clickhouse-1"], replica = "clickhouse-1", server_id = 1, keepers = local.keepers,
+    }))
+    "clickhouse-2" = templatefile("${path.module}/cloud-init/clickhouse.sh.tftpl", merge(local.common, {
+      volume_id = aws_ebs_volume.store["clickhouse-2"].id, version = var.clickhouse_version,
+      node      = "clickhouse_2", host = local.store_hosts["clickhouse-2"], replica = "clickhouse-2", server_id = 2, keepers = local.keepers,
+    }))
+    "keeper-3" = templatefile("${path.module}/cloud-init/keeper.sh.tftpl", merge(local.common, {
+      version = var.clickhouse_version, node = "keeper_3", server_id = 3, keepers = local.keepers,
+    }))
   }
 }
 
@@ -207,7 +272,7 @@ resource "aws_instance" "store" {
   vpc_security_group_ids = [aws_security_group.stores.id]
   iam_instance_profile   = aws_iam_instance_profile.store.name
   user_data              = local.store_user_data[each.key]
-  # The instance needs the secret's current version when it first boots.
+  # Each instance needs the secret's current version when it first boots.
   depends_on = [aws_secretsmanager_secret_version.stores]
 
   metadata_options {
@@ -229,7 +294,7 @@ resource "aws_instance" "store" {
 }
 
 resource "aws_ebs_volume" "store" {
-  for_each = local.stores
+  for_each = local.volumes
 
   availability_zone = local.azs[each.value.subnet]
   size              = each.value.volume_gb
@@ -244,14 +309,71 @@ resource "aws_ebs_volume" "store" {
 }
 
 resource "aws_volume_attachment" "store" {
-  for_each = local.stores
+  for_each = local.volumes
 
   device_name = "/dev/sdf"
   volume_id   = aws_ebs_volume.store[each.key].id
   instance_id = aws_instance.store[each.key].id
 }
 
-# Daily snapshots of both data volumes, kept for a week.
+# The ClickHouse replicas behind one name (clickhouse.<env>.internal): a replica that
+# stops answering /ping leaves the pool, and requests go to the other.
+resource "aws_lb" "clickhouse" {
+  name               = "${local.name}-clickhouse"
+  internal           = true
+  load_balancer_type = "network"
+  subnets            = aws_subnet.private[*].id
+  security_groups    = [aws_security_group.clickhouse_lb.id]
+}
+
+resource "aws_lb_target_group" "clickhouse" {
+  name        = "${local.name}-clickhouse"
+  port        = 8443
+  protocol    = "TCP"
+  vpc_id      = aws_vpc.this.id
+  target_type = "instance"
+
+  health_check {
+    protocol            = "HTTPS"
+    path                = "/ping"
+    port                = "traffic-port"
+    healthy_threshold   = 2
+    unhealthy_threshold = 2
+    interval            = 10
+  }
+}
+
+resource "aws_lb_target_group_attachment" "clickhouse" {
+  for_each = toset(["clickhouse-1", "clickhouse-2"])
+
+  target_group_arn = aws_lb_target_group.clickhouse.arn
+  target_id        = aws_instance.store[each.key].id
+  port             = 8443
+}
+
+resource "aws_lb_listener" "clickhouse" {
+  load_balancer_arn = aws_lb.clickhouse.arn
+  port              = 8443
+  protocol          = "TCP"
+
+  default_action {
+    type             = "forward"
+    target_group_arn = aws_lb_target_group.clickhouse.arn
+  }
+}
+
+resource "aws_route53_record" "clickhouse" {
+  zone_id = aws_route53_zone.internal.zone_id
+  name    = local.clickhouse_host
+  type    = "A"
+  alias {
+    name                   = aws_lb.clickhouse.dns_name
+    zone_id                = aws_lb.clickhouse.zone_id
+    evaluate_target_health = true
+  }
+}
+
+# Daily snapshots of the data volumes, kept for a week.
 data "aws_iam_policy_document" "dlm_assume" {
   statement {
     actions = ["sts:AssumeRole"]

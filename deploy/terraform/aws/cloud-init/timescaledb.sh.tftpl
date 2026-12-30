@@ -1,8 +1,10 @@
 #!/bin/bash
-# TimescaleDB store, first boot (rendered by databases.tf; never applied yet).
+# TimescaleDB store node, first boot (rendered by databases.tf; never applied yet).
 # PostgreSQL ${pg_major} with TimescaleDB and PostGIS, its data on the attached EBS
-# volume, TLS only, one login (majid) whose password comes from Secrets Manager.
-# Safe to run again (say over SSM, to install a renewed certificate).
+# volume, TLS only. The primary has one login (majid) whose password comes from
+# Secrets Manager; the replica is a hot standby that copies the primary over
+# streaming replication (role "${role}" here). Safe to run again (say over SSM, to
+# install a renewed certificate).
 set -euo pipefail
 exec > >(tee -a /var/log/majid-store.log) 2>&1
 export DEBIAN_FRONTEND=noninteractive
@@ -11,6 +13,9 @@ SECRET="${secret_arn}"
 VOLUME="${volume_id}"
 PG="${pg_major}"
 VPC_CIDR="${vpc_cidr}"
+NODE="${node}"
+ROLE="${role}"
+PRIMARY="${primary_host}"
 DATA=/data/postgresql/$PG/main
 CONF=/etc/postgresql/$PG/main
 
@@ -47,17 +52,41 @@ apt-get update -q
 apt-get install -y -q "postgresql-$PG" "postgresql-$PG-postgis-3" "timescaledb-2-postgresql-$PG" timescaledb-tools
 
 systemctl stop postgresql
-if [ ! -s "$DATA/PG_VERSION" ]; then
+
+# Server certificate from the stores' CA for this node's name, and the CA, which the
+# replica checks the primary with.
+install -d -o postgres -g postgres -m 700 /etc/postgresql/majid
+secret "cert_$NODE" > /etc/postgresql/majid/server.crt
+secret "key_$NODE" > /etc/postgresql/majid/server.key
+secret ca_cert > /etc/postgresql/majid/ca.crt
+chown postgres:postgres /etc/postgresql/majid/*
+chmod 600 /etc/postgresql/majid/server.key
+
+if [ "$ROLE" = primary ] && [ ! -s "$DATA/PG_VERSION" ]; then
   install -d -o postgres -g postgres -m 700 "$DATA"
   sudo -u postgres "/usr/lib/postgresql/$PG/bin/initdb" -D "$DATA" --encoding=UTF8 --auth-local=peer --auth-host=scram-sha-256
 fi
-
-# Server certificate from the stores' CA, for timescale.<env>.internal.
-install -d -o postgres -g postgres -m 700 /etc/postgresql/majid
-secret timescale_cert > /etc/postgresql/majid/server.crt
-secret timescale_key > /etc/postgresql/majid/server.key
-chown postgres:postgres /etc/postgresql/majid/server.*
-chmod 600 /etc/postgresql/majid/server.key
+if [ "$ROLE" = replica ] && [ ! -s "$DATA/PG_VERSION" ]; then
+  # Copy the primary (it may still be starting) and keep following it: -R writes
+  # the standby settings, -S follows through a slot so the primary keeps the WAL
+  # the replica still needs, up to max_slot_wal_keep_size. A failed copy cleans up
+  # after itself, so the next try starts from an empty directory.
+  install -d -o postgres -g postgres -m 700 "$DATA"
+  printf '%s:5432:replication:replicator:%s\n' "$PRIMARY" "$(secret replication_password)" > /var/lib/postgresql/.pgpass
+  chown postgres:postgres /var/lib/postgresql/.pgpass
+  chmod 600 /var/lib/postgresql/.pgpass
+  conninfo="host=$PRIMARY user=replicator sslmode=verify-full sslrootcert=/etc/postgresql/majid/ca.crt"
+  copied=""
+  for _ in $(seq 1 90); do
+    if sudo -u postgres pg_basebackup -d "$conninfo" -D "$DATA" -R -X stream -c fast -S replica_1 -C 2>/dev/null ||
+      sudo -u postgres pg_basebackup -d "$conninfo" -D "$DATA" -R -X stream -c fast -S replica_1; then
+      copied=yes
+      break
+    fi
+    sleep 10
+  done
+  [ -n "$copied" ] || { echo "could not copy the primary $PRIMARY"; exit 1; }
+fi
 
 cat > "$CONF/conf.d/majid.conf" <<CONFIG
 data_directory = '$DATA'
@@ -68,11 +97,31 @@ ssl_key_file = '/etc/postgresql/majid/server.key'
 ssl_min_protocol_version = 'TLSv1.2'
 password_encryption = 'scram-sha-256'
 shared_preload_libraries = 'timescaledb'
+# Streaming replication to the hot standby; a lost standby holds at most this much WAL.
+wal_level = replica
+max_wal_senders = 10
+max_replication_slots = 10
+max_slot_wal_keep_size = '50GB'
+hot_standby = on
 CONFIG
 timescaledb-tune --quiet --yes --conf-path="$CONF/postgresql.conf" >/dev/null
 # The cluster nodes reach the store over TLS only; nothing else may connect.
 grep -q "majid-vpc" "$CONF/pg_hba.conf" || echo "hostssl majid majid $VPC_CIDR scram-sha-256 # majid-vpc" >> "$CONF/pg_hba.conf"
+grep -q "majid-replication" "$CONF/pg_hba.conf" || echo "hostssl replication replicator $VPC_CIDR scram-sha-256 # majid-replication" >> "$CONF/pg_hba.conf"
 systemctl enable --now postgresql
+
+if [ "$ROLE" = replica ]; then
+  echo "timescaledb replica following $PRIMARY"
+  exit 0
+fi
+
+# The replicator login the standby copies with.
+replication_password=$(secret replication_password)
+sudo -u postgres psql -v ON_ERROR_STOP=1 -v pw="$replication_password" <<'SQL'
+SELECT format('CREATE ROLE replicator REPLICATION LOGIN PASSWORD %L', :'pw') WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'replicator')
+UNION ALL
+SELECT format('ALTER ROLE replicator PASSWORD %L', :'pw') WHERE EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'replicator') \gexec
+SQL
 
 # The majid login and database; the migrations create the tables (DATABASE_URL).
 password=$(secret timescale_password)

@@ -50,6 +50,10 @@ topics: ## Create Kafka topics (idempotent)
 analytics-migrate: ## Create the ClickHouse analytics tables and rollups (idempotent)
 	npm run analytics:migrate
 
+.PHONY: terraform-clickhouse-check
+terraform-clickhouse-check: ## Run the Terraform ClickHouse replica pair's settings in containers and check replication
+	deploy/terraform/aws/cloud-init/clickhouse-replicas-check.sh
+
 .PHONY: archive
 archive: ## Archive fixes older than 30 days from ClickHouse to the object store as Parquet (one file per day and source)
 	ARCHIVE_S3_URL=$${ARCHIVE_S3_URL:-http://s3:9000/majid-archive} ARCHIVE_S3_ACCESS_KEY=$${ARCHIVE_S3_ACCESS_KEY-majid-archive} \
