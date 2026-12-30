@@ -5,8 +5,10 @@
 # external stores. The broker addresses are placeholders until real clusters exist.
 # The properties come from mirrorMaker2Properties in bayt-al-hikma/failover.
 region:
-  name: eu
+  name: us
   all: [eu, us, ap]
+  # eu's registry gives out schema ids; us and ap copy it (eu's release leaves this empty).
+  schemaRegistryLeader: https://schema-registry.majid-eu.internal.example:8081
   mirror:
     enabled: true
     properties: |

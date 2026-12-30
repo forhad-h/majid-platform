@@ -29,6 +29,9 @@ export const PORTS: Record<Region, RegionPorts> = {
 export const PG_PORT = 15432;
 export const REDIS_PORT = 16379;
 
+/** The region whose schema registry gives out ids; the others hold copies (ADR 0016). */
+export const SCHEMA_LEADER: Region = "a";
+
 /** The environment one region's services run with. */
 export function regionEnv(region: Region, extra: Record<string, string> = {}): Record<string, string> {
   const p = PORTS[region];
@@ -37,6 +40,7 @@ export function regionEnv(region: Region, extra: Record<string, string> = {}): R
     MAJID_REGIONS: REGIONS.join(","),
     KAFKA_BROKERS: `localhost:${p.kafka}`,
     SCHEMA_REGISTRY_URL: `http://localhost:${p.schemaRegistry}`,
+    ...(region === SCHEMA_LEADER ? {} : { SCHEMA_REGISTRY_LEADER_URL: `http://localhost:${PORTS[SCHEMA_LEADER].schemaRegistry}` }),
     DATABASE_URL: `postgres://majid:majid@localhost:${PG_PORT}/majid_${region}`,
     REDIS_URL: `redis://localhost:${REDIS_PORT}/${p.redisDb}`,
     ...extra,

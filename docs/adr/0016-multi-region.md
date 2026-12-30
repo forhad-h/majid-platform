@@ -103,9 +103,21 @@ CI); the chart takes the same settings for real clusters.
   raw table (ReplacingMergeTree, after merges). Since 2026-12-29 the analytics sink
   drops a fix ClickHouse already holds before inserting, so the rollups count it once
   too (see ADR 0008's update).
-- Each region runs its own schema registry. Records carry the publishing region's
-  schema id, and readers decode Protobuf without asking the registry, so this works
-  today; a shared or replicated registry is still a gap.
+- Schema ids mean the same schema in every region (since 2026-12-30). Each region
+  still runs its own registry, but one region's (the leader: region a locally,
+  `region.schemaRegistryLeader` in Helm) gives out the ids. Producers in the other
+  regions register there and copy the result into their own registry with the
+  leader's id; the state mirror copies every subject, version, id and
+  compatibility level from the leader every 10 seconds (`copySchemas` in
+  `bayt-al-hikma/schema-registry` 0.21.0). While the leader is down, a producer
+  takes the id from its region's copy, and a new schema can't be registered until
+  the leader returns, so no region hands out an id the others don't know. A
+  version a region already holds differently from the leader is reported and left
+  alone, never overwritten. The three-region demo checks it: the telemetry schema
+  has one id everywhere, a schema registered in region a reaches b and c with its
+  id (about 1.5 seconds), and a gateway restarted in region c while region a is
+  down starts with c's copy. Choosing another leader when the leader region is lost
+  for good is a manual change of `region.schemaRegistryLeader`.
 - Geofences and devices registered in one region reach the others, so a device no
   longer has to be registered in every region it may fail over to. Last writer
   wins on the whole record: two regions changing different fields of one geofence
