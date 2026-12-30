@@ -87,8 +87,8 @@ variable "clickhouse_volume_gb" {
   default     = 500
 }
 
-variable "keeper_instance_type" {
-  description = "EC2 instance type for the third ClickHouse Keeper voter (it holds only coordination data)."
+variable "witness_instance_type" {
+  description = "EC2 instance type for witness-3, the third voter of etcd and of ClickHouse Keeper (coordination data only)."
   type        = string
   default     = "t3.small"
 }

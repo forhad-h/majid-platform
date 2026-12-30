@@ -175,6 +175,8 @@ jobs:
       - run: npm ci
       - name: Terraform's ClickHouse replica pair in containers (Keeper over TLS, replication both ways, one replica down)
         run: make terraform-clickhouse-check
+      - name: Terraform's TimescaleDB failover in containers (Patroni and etcd over TLS, primary killed, standby promoted)
+        run: make terraform-timescale-check
       - name: Build the services and map images
         run: |
           docker build -t majid-services:ci .

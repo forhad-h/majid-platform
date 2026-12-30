@@ -25,7 +25,7 @@ block() { awk -v start="cat > $1 <<'CONFIG'" '$0 == start { on = 1; next } on &&
 
 # A throwaway CA and a certificate for each node, as Terraform makes them.
 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -keyout "$work/ca.key" -out "$work/ca.crt" -days 2 -subj "/CN=check CA" 2>/dev/null
-for n in clickhouse-1 clickhouse-2 keeper-3; do
+for n in clickhouse-1 clickhouse-2 witness-3; do
   mkdir -p "$work/$n"
   openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -keyout "$work/$n/server.key" -out "$work/$n.csr" -subj "/CN=$n.$Z" 2>/dev/null
   printf 'subjectAltName=DNS:%s.%s,DNS:clickhouse.%s\nextendedKeyUsage=serverAuth,clientAuth\n' "$n" "$Z" "$Z" > "$work/$n.ext"
@@ -41,7 +41,7 @@ for n in 1 2; do
       -e "s#<server_id>1</server_id>#<server_id>$n</server_id>#" -e "s#clickhouse-1.$Z</interserver_http_host>#clickhouse-$n.$Z</interserver_http_host>#" \
       -e "/<s3>/,/<\/s3>/d" > "$work/ch$n.xml"
 done
-block /etc/clickhouse-keeper/keeper_config.xml "$work/rendered/keeper-3.sh" | sed "s#/var/lib/clickhouse-keeper/#/var/lib/clickhouse/coordination/#g" > "$work/keeper.xml"
+block /etc/clickhouse-keeper/keeper_config.xml "$work/rendered/witness-3.sh" | sed "s#/var/lib/clickhouse-keeper/#/var/lib/clickhouse/coordination/#g" > "$work/keeper.xml"
 printf '<clickhouse><interserver_http_credentials><user>interserver</user><password>check</password></interserver_http_credentials></clickhouse>\n' > "$work/interserver.xml"
 
 docker network create "$NET" >/dev/null
@@ -51,8 +51,8 @@ for n in 1 2; do
     -v "$work/ch$n.xml:/etc/clickhouse-server/config.d/majid.xml" -v "$work/interserver.xml:/etc/clickhouse-server/config.d/interserver.xml" \
     -v "$work/clickhouse-$n:/etc/clickhouse-server/certs" "clickhouse/clickhouse-server:$VERSION" >/dev/null
 done
-docker run -d --name majid-chrep-k --network "$NET" --network-alias "keeper-3.$Z" \
-  -v "$work/keeper.xml:/etc/clickhouse-keeper/keeper_config.xml" -v "$work/keeper-3:/etc/clickhouse-keeper/certs" "clickhouse/clickhouse-keeper:$VERSION" >/dev/null
+docker run -d --name majid-chrep-k --network "$NET" --network-alias "witness-3.$Z" \
+  -v "$work/keeper.xml:/etc/clickhouse-keeper/keeper_config.xml" -v "$work/witness-3:/etc/clickhouse-keeper/certs" "clickhouse/clickhouse-keeper:$VERSION" >/dev/null
 
 q() { docker exec "majid-chrep-$1" clickhouse-client -q "$2"; }
 for n in 1 2; do

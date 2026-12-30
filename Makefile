@@ -54,6 +54,10 @@ analytics-migrate: ## Create the ClickHouse analytics tables and rollups (idempo
 terraform-clickhouse-check: ## Run the Terraform ClickHouse replica pair's settings in containers and check replication
 	deploy/terraform/aws/cloud-init/clickhouse-replicas-check.sh
 
+.PHONY: terraform-timescale-check
+terraform-timescale-check: ## Run the Terraform TimescaleDB failover settings (Patroni, etcd) in containers and fail the primary over
+	deploy/terraform/aws/cloud-init/timescale-failover-check.sh
+
 .PHONY: archive
 archive: ## Archive fixes older than 30 days from ClickHouse to the object store as Parquet (one file per day and source)
 	ARCHIVE_S3_URL=$${ARCHIVE_S3_URL:-http://s3:9000/majid-archive} ARCHIVE_S3_ACCESS_KEY=$${ARCHIVE_S3_ACCESS_KEY-majid-archive} \

@@ -1,8 +1,12 @@
 # TimescaleDB and ClickHouse on EC2 in the private subnets (2026-12-30). RDS has no
 # TimescaleDB, and Timescale Cloud or ClickHouse Cloud need accounts of their own.
-# TimescaleDB is a primary and a hot standby fed by streaming replication;
+# TimescaleDB is two nodes run by Patroni, which keeps one primary and one
+# streaming standby and promotes the standby by itself when the primary is lost
+# (its leader lock lives in etcd, three members: both TimescaleDB nodes and
+# witness-3), behind an internal load balancer that sends writes to whichever node
+# Patroni calls the primary;
 # ClickHouse is two replicas behind an internal load balancer, coordinated by
-# ClickHouse Keeper on three nodes (embedded in both replicas, plus a small third).
+# ClickHouse Keeper on three nodes (embedded in both replicas, plus witness-3).
 # Each store node keeps its data on a separate encrypted EBS volume that outlives
 # the instance, snapshotted daily. Both take TLS only, with
 # certificates from a private CA made here for their names in a private DNS zone
@@ -21,11 +25,18 @@ resource "aws_security_group" "stores" {
   vpc_id      = aws_vpc.this.id
 
   ingress {
-    description     = "PostgreSQL (TimescaleDB), TLS required"
+    description     = "PostgreSQL (TimescaleDB, TLS required), through its load balancer"
     from_port       = 5432
     to_port         = 5432
     protocol        = "tcp"
-    security_groups = [aws_eks_cluster.this.vpc_config[0].cluster_security_group_id]
+    security_groups = [aws_security_group.timescale_lb.id]
+  }
+  ingress {
+    description     = "Patroni's REST API, for the load balancer's health checks (primary or standby)"
+    from_port       = 8008
+    to_port         = 8008
+    protocol        = "tcp"
+    security_groups = [aws_security_group.timescale_lb.id]
   }
   ingress {
     description     = "ClickHouse over HTTPS, through its load balancer"
@@ -35,7 +46,7 @@ resource "aws_security_group" "stores" {
     security_groups = [aws_security_group.clickhouse_lb.id]
   }
   ingress {
-    description = "Between the store nodes: replication (5432), ClickHouse interserver HTTPS (9010), Keeper over TLS (9281, 9234)"
+    description = "Between the store nodes: replication (5432), Patroni (8008), etcd (2379, 2380), ClickHouse interserver HTTPS (9010), Keeper (9281, 9234), all TLS"
     from_port   = 0
     to_port     = 65535
     protocol    = "tcp"
@@ -47,6 +58,34 @@ resource "aws_security_group" "stores" {
     to_port     = 0
     protocol    = "-1"
     cidr_blocks = ["0.0.0.0/0"]
+  }
+}
+
+resource "aws_security_group" "timescale_lb" {
+  name        = "${local.name}-timescale-lb"
+  description = "The TimescaleDB load balancer, reachable from the cluster nodes only"
+  vpc_id      = aws_vpc.this.id
+
+  ingress {
+    description     = "PostgreSQL: the primary on 5432, the standby (reads) on 5433"
+    from_port       = 5432
+    to_port         = 5433
+    protocol        = "tcp"
+    security_groups = [aws_eks_cluster.this.vpc_config[0].cluster_security_group_id]
+  }
+  egress {
+    description = "To the TimescaleDB nodes"
+    from_port   = 5432
+    to_port     = 5432
+    protocol    = "tcp"
+    cidr_blocks = [var.vpc_cidr]
+  }
+  egress {
+    description = "Health checks on Patroni's REST API"
+    from_port   = 8008
+    to_port     = 8008
+    protocol    = "tcp"
+    cidr_blocks = [var.vpc_cidr]
   }
 }
 
@@ -82,6 +121,11 @@ resource "random_password" "clickhouse" {
   special = false
 }
 
+resource "random_password" "postgres" {
+  length  = 32
+  special = false
+}
+
 resource "random_password" "replication" {
   length  = 32
   special = false
@@ -104,6 +148,7 @@ resource "aws_secretsmanager_secret_version" "stores" {
   secret_string = jsonencode(merge(
     {
       timescale_password   = random_password.timescale.result
+      postgres_password    = random_password.postgres.result
       clickhouse_password  = random_password.clickhouse.result
       replication_password = random_password.replication.result
       interserver_password = random_password.interserver.result
@@ -161,8 +206,12 @@ resource "tls_cert_request" "store" {
   for_each = local.stores
 
   private_key_pem = tls_private_key.store[each.key].private_key_pem
-  # ClickHouse replicas also answer for the load balancer's name.
-  dns_names = concat([local.store_hosts[each.key]], startswith(each.key, "clickhouse-") ? [local.clickhouse_host] : [])
+  # TimescaleDB nodes and ClickHouse replicas also answer for their load balancer's name.
+  dns_names = concat(
+    [local.store_hosts[each.key]],
+    startswith(each.key, "clickhouse-") ? [local.clickhouse_host] : [],
+    startswith(each.key, "timescale-") ? [local.timescale_host] : [],
+  )
   subject {
     common_name = local.store_hosts[each.key]
   }
@@ -225,29 +274,34 @@ resource "aws_iam_instance_profile" "store" {
 locals {
   # Every store node: its size, subnet (one zone each where it matters) and data volume (0: none).
   stores = {
-    timescale           = { instance_type = var.timescale_instance_type, volume_gb = var.timescale_volume_gb, subnet = 0 }
-    "timescale-replica" = { instance_type = var.timescale_instance_type, volume_gb = var.timescale_volume_gb, subnet = 1 }
-    "clickhouse-1"      = { instance_type = var.clickhouse_instance_type, volume_gb = var.clickhouse_volume_gb, subnet = 0 }
-    "clickhouse-2"      = { instance_type = var.clickhouse_instance_type, volume_gb = var.clickhouse_volume_gb, subnet = 1 }
-    "keeper-3"          = { instance_type = var.keeper_instance_type, volume_gb = 0, subnet = 2 }
+    "timescale-1"  = { instance_type = var.timescale_instance_type, volume_gb = var.timescale_volume_gb, subnet = 0 }
+    "timescale-2"  = { instance_type = var.timescale_instance_type, volume_gb = var.timescale_volume_gb, subnet = 1 }
+    "clickhouse-1" = { instance_type = var.clickhouse_instance_type, volume_gb = var.clickhouse_volume_gb, subnet = 0 }
+    "clickhouse-2" = { instance_type = var.clickhouse_instance_type, volume_gb = var.clickhouse_volume_gb, subnet = 1 }
+    # The third voter of etcd and of ClickHouse Keeper, in the third zone.
+    "witness-3" = { instance_type = var.witness_instance_type, volume_gb = 0, subnet = 2 }
   }
   volumes         = { for k, v in local.stores : k => v if v.volume_gb > 0 }
   store_hosts     = { for k, _ in local.stores : k => "${k}.${local.name}.internal" }
   clickhouse_host = "clickhouse.${local.name}.internal"
-  # Keeper's three voters: both ClickHouse replicas and keeper-3, by Keeper server id.
-  keepers = [local.store_hosts["clickhouse-1"], local.store_hosts["clickhouse-2"], local.store_hosts["keeper-3"]]
+  timescale_host  = "timescale.${local.name}.internal"
+  # Keeper's three voters: both ClickHouse replicas and witness-3, by Keeper server id.
+  keepers = [local.store_hosts["clickhouse-1"], local.store_hosts["clickhouse-2"], local.store_hosts["witness-3"]]
+  # etcd, which holds Patroni's leader lock: both TimescaleDB nodes and witness-3.
+  etcd_members = [for k in ["timescale-1", "timescale-2", "witness-3"] : { name = k, host = local.store_hosts[k] }]
   common = {
     secret_arn = aws_secretsmanager_secret.stores.arn
     region     = var.region
   }
+  timescale_vars = {
+    pg_major = var.timescale_postgres_major, vpc_cidr = var.vpc_cidr, etcd_members = local.etcd_members,
+  }
   store_user_data = {
-    timescale = templatefile("${path.module}/cloud-init/timescaledb.sh.tftpl", merge(local.common, {
-      volume_id = aws_ebs_volume.store["timescale"].id, pg_major = var.timescale_postgres_major, vpc_cidr = var.vpc_cidr,
-      node      = "timescale", role = "primary", primary_host = local.store_hosts["timescale"],
+    "timescale-1" = templatefile("${path.module}/cloud-init/timescaledb.sh.tftpl", merge(local.common, local.timescale_vars, {
+      volume_id = aws_ebs_volume.store["timescale-1"].id, node = "timescale_1", name = "timescale-1", host = local.store_hosts["timescale-1"],
     }))
-    "timescale-replica" = templatefile("${path.module}/cloud-init/timescaledb.sh.tftpl", merge(local.common, {
-      volume_id = aws_ebs_volume.store["timescale-replica"].id, pg_major = var.timescale_postgres_major, vpc_cidr = var.vpc_cidr,
-      node      = "timescale_replica", role = "replica", primary_host = local.store_hosts["timescale"],
+    "timescale-2" = templatefile("${path.module}/cloud-init/timescaledb.sh.tftpl", merge(local.common, local.timescale_vars, {
+      volume_id = aws_ebs_volume.store["timescale-2"].id, node = "timescale_2", name = "timescale-2", host = local.store_hosts["timescale-2"],
     }))
     "clickhouse-1" = templatefile("${path.module}/cloud-init/clickhouse.sh.tftpl", merge(local.common, {
       volume_id = aws_ebs_volume.store["clickhouse-1"].id, version = var.clickhouse_version,
@@ -257,8 +311,9 @@ locals {
       volume_id = aws_ebs_volume.store["clickhouse-2"].id, version = var.clickhouse_version,
       node      = "clickhouse_2", host = local.store_hosts["clickhouse-2"], replica = "clickhouse-2", server_id = 2, keepers = local.keepers,
     }))
-    "keeper-3" = templatefile("${path.module}/cloud-init/keeper.sh.tftpl", merge(local.common, {
-      version = var.clickhouse_version, node = "keeper_3", server_id = 3, keepers = local.keepers,
+    "witness-3" = templatefile("${path.module}/cloud-init/witness.sh.tftpl", merge(local.common, {
+      version = var.clickhouse_version, node = "witness_3", name = "witness-3", host = local.store_hosts["witness-3"], server_id = 3,
+      keepers = local.keepers, etcd_members = local.etcd_members,
     }))
   }
 }
@@ -314,6 +369,72 @@ resource "aws_volume_attachment" "store" {
   device_name = "/dev/sdf"
   volume_id   = aws_ebs_volume.store[each.key].id
   instance_id = aws_instance.store[each.key].id
+}
+
+# TimescaleDB behind one name (timescale.<env>.internal): port 5432 reaches whichever
+# node Patroni's REST API calls the primary (/primary answers 200 only there), and
+# 5433 the standby (/replica), for reads that may lag a little. After a failover the
+# health checks move writes to the new primary within about 20 seconds.
+resource "aws_lb" "timescale" {
+  name               = "${local.name}-timescale"
+  internal           = true
+  load_balancer_type = "network"
+  subnets            = aws_subnet.private[*].id
+  security_groups    = [aws_security_group.timescale_lb.id]
+}
+
+resource "aws_lb_target_group" "timescale" {
+  for_each = { primary = "/primary", standby = "/replica" }
+
+  name                 = "${local.name}-ts-${each.key}"
+  port                 = 5432
+  protocol             = "TCP"
+  vpc_id               = aws_vpc.this.id
+  target_type          = "instance"
+  deregistration_delay = 10
+  # Connections to a node that stopped being the primary are cut, so clients reconnect to the new one.
+  connection_termination = true
+
+  health_check {
+    protocol            = "HTTPS"
+    port                = "8008"
+    path                = each.value
+    healthy_threshold   = 2
+    unhealthy_threshold = 2
+    interval            = 10
+  }
+}
+
+resource "aws_lb_target_group_attachment" "timescale" {
+  for_each = { for pair in setproduct(["primary", "standby"], ["timescale-1", "timescale-2"]) : "${pair[0]}-${pair[1]}" => { group = pair[0], node = pair[1] } }
+
+  target_group_arn = aws_lb_target_group.timescale[each.value.group].arn
+  target_id        = aws_instance.store[each.value.node].id
+  port             = 5432
+}
+
+resource "aws_lb_listener" "timescale" {
+  for_each = { primary = 5432, standby = 5433 }
+
+  load_balancer_arn = aws_lb.timescale.arn
+  port              = each.value
+  protocol          = "TCP"
+
+  default_action {
+    type             = "forward"
+    target_group_arn = aws_lb_target_group.timescale[each.key].arn
+  }
+}
+
+resource "aws_route53_record" "timescale" {
+  zone_id = aws_route53_zone.internal.zone_id
+  name    = local.timescale_host
+  type    = "A"
+  alias {
+    name                   = aws_lb.timescale.dns_name
+    zone_id                = aws_lb.timescale.zone_id
+    evaluate_target_health = false
+  }
 }
 
 # The ClickHouse replicas behind one name (clickhouse.<env>.internal): a replica that
