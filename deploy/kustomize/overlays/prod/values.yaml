@@ -94,3 +94,10 @@ ingress:
   enabled: true
   className: nginx
   host: majid.example.com
+
+# Nightly archive of fixes older than 30 days to S3 as Parquet (ADR 0008). The
+# bucket comes from `terraform output archive_s3_url`; ClickHouse signs with its
+# instance role, so no keys are needed.
+archive:
+  enabled: true
+  s3Url: REPLACE_WITH_TERRAFORM_ARCHIVE_S3_URL

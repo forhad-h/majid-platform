@@ -36,3 +36,8 @@ output "store_ca_cert" {
   description = "The stores' CA certificate: external.storeCaCert, which services trust through NODE_EXTRA_CA_CERTS."
   value       = tls_self_signed_cert.store_ca.cert_pem
 }
+
+output "archive_s3_url" {
+  description = "archive.s3Url in the chart: the bucket as ClickHouse reaches it (its instance role signs)."
+  value       = "https://${aws_s3_bucket.archive.bucket_regional_domain_name}"
+}

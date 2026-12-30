@@ -37,7 +37,8 @@ months somewhere built for them.
    0.9 s.
 5. **Archive later.** The S3/MinIO archive of older data is not built: with 400 days
    in ClickHouse nothing is lost yet, and the archive is easier to shape once the
-   retention needs of the other platforms are known.
+   retention needs of the other platforms are known. (Built on 2026-12-30, see the
+   update below.)
 
 ## Consequences
 
@@ -70,4 +71,34 @@ from `telemetry FINAL`. `--to` is exclusive and defaults to today, so only close
 days are rebuilt: a fix inserted for a day while it is rebuilt could be counted twice
 or missed. The integration test sends 30 fixes, sends them again (the rollups still
 say 30), inserts them a third time past the sink (60), and rebuilds (30).
+
+## Update, 2026-12-30: archive to object storage
+
+`npm run analytics:archive` (`make archive` against the dev stack, and a nightly
+CronJob in the chart with `archive.enabled`) copies every closed day older than 30
+days (`--older-than-days`, `ARCHIVE_AFTER_DAYS`) to object storage as Parquet.
+
+- **One file per day and source**, Hive style:
+  `<bucket>/telemetry/day=YYYY-MM-DD/source=<source>/fixes.parquet`, with the raw
+  table's columns, each fix once (`FINAL`), ordered by asset and time. Spark, DuckDB,
+  Athena or ClickHouse itself read it back with a glob
+  (`SELECT ... FROM s3('<bucket>/telemetry/day=*/source=*/fixes.parquet', 'Parquet')`).
+- **ClickHouse writes it.** The job only sends ClickHouse an
+  `INSERT INTO FUNCTION s3(...) SELECT ...`; the rows go straight from ClickHouse
+  to the store and never pass through Node. The secret in the statement is hidden
+  in ClickHouse's query log. Without keys, ClickHouse uses its own credentials,
+  such as an EC2 instance role.
+- **Checked and recorded.** Each file is read back and counted, and
+  `telemetry_archive` records the day, source, count and path. A run writes only
+  days that have no file yet, or whose count in ClickHouse has changed since (late
+  fixes), and overwrites that file (`s3_truncate_on_insert`), so running it again
+  changes nothing.
+- **Any S3 API.** MinIO no longer publishes images, so the dev stack runs RustFS (an
+  S3-compatible store) as `s3` on :9000 with a `majid-archive` bucket made by
+  `make up`. The same code works against MinIO or AWS S3.
+- ClickHouse still keeps its own 400 days. Deleting archived days from ClickHouse
+  sooner, and moving old files to a colder storage class, are left until the other
+  platforms' retention needs are known. An integration test archives two old days,
+  reads them back, checks that a second run writes nothing, and checks that a late
+  fix sends its day out again.
 

@@ -17,6 +17,10 @@ spec:
       {{- with (include "majid.podAnnotations" .) }}
       annotations:
         {{- . | nindent 8 }}
+        {{- if $.Values.secrets.vault.enabled }}
+        # A job: the agent writes the secrets once and stays out, or the pod never ends.
+        vault.hashicorp.com/agent-pre-populate-only: "true"
+        {{- end }}
       {{- end }}
     spec:
       restartPolicy: OnFailure

@@ -55,6 +55,10 @@ cat > /etc/clickhouse-server/config.d/majid.xml <<'CONFIG'
   <user_files_path>/data/clickhouse/user_files/</user_files_path>
   <listen_host>0.0.0.0</listen_host>
   <https_port>8443</https_port>
+  <!-- The archive job's s3() calls carry no keys in AWS: sign with the instance role. -->
+  <s3>
+    <use_environment_credentials>true</use_environment_credentials>
+  </s3>
   <openSSL>
     <server>
       <certificateFile>/etc/clickhouse-server/certs/server.crt</certificateFile>
