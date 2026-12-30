@@ -165,6 +165,9 @@ jobs:
           sudo mv kubeconform /usr/local/bin/
       - name: Validate the chart, overlays, Argo CD apps and Terraform
         run: scripts/deploy-check.sh
+        env:
+          # Also render the Vault chart that deploy/terraform/aws installs.
+          VAULT_CHART_CHECK: "1"
       - uses: actions/setup-node@v4
         with:
           node-version-file: .nvmrc

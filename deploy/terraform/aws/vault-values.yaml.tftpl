@@ -1,0 +1,55 @@
+# Values for the hashicorp/vault chart, rendered by vault.tf.
+global:
+  tlsDisable: false
+injector:
+  enabled: true
+  replicas: 2
+server:
+  serviceAccount:
+    create: true
+    name: vault
+  extraEnvironmentVars:
+    VAULT_CACERT: /vault/userconfig/vault-tls/ca.crt
+  volumes:
+    - name: vault-tls
+      secret:
+        secretName: vault-tls
+  volumeMounts:
+    - name: vault-tls
+      mountPath: /vault/userconfig/vault-tls
+      readOnly: true
+  dataStorage:
+    enabled: true
+    size: 10Gi
+  auditStorage:
+    enabled: true
+    size: 10Gi
+  ha:
+    enabled: true
+    replicas: ${replicas}
+    raft:
+      enabled: true
+      setNodeId: true
+      config: |
+        ui = true
+        listener "tcp" {
+          address         = "[::]:8200"
+          cluster_address = "[::]:8201"
+          tls_cert_file   = "/vault/userconfig/vault-tls/tls.crt"
+          tls_key_file    = "/vault/userconfig/vault-tls/tls.key"
+          tls_min_version = "tls12"
+        }
+        storage "raft" {
+          path = "/vault/data"
+%{ for i in range(replicas) ~}
+          retry_join {
+            leader_api_addr     = "https://vault-${i}.vault-internal:8200"
+            leader_ca_cert_file = "/vault/userconfig/vault-tls/ca.crt"
+          }
+%{ endfor ~}
+        }
+        seal "awskms" {
+          region     = "${region}"
+          kms_key_id = "${kms_key_id}"
+        }
+        service_registration "kubernetes" {}

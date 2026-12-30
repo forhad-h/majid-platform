@@ -46,3 +46,8 @@ output "archive_s3_url" {
   description = "archive.s3Url in the chart: the bucket as ClickHouse reaches it (its instance role signs)."
   value       = "https://${aws_s3_bucket.archive.bucket_regional_domain_name}"
 }
+
+output "vault_kms_key_id" {
+  description = "The KMS key Vault unseals with."
+  value       = aws_kms_key.vault.key_id
+}

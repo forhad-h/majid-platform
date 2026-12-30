@@ -53,9 +53,9 @@ is general enough to share, so this stays in the repository.
 - The images ran against the dev stack (setup, wait, gateway, writer, position
   cache, query API, map); a kind cluster cannot start in the build sandbox, so the
   cluster demo runs in CI.
-- Not yet: images pushed to a registry, a schema registry and EMQX for prod,
-  Vault's own setup. (Network policies came on 2026-12-24, TimescaleDB and
-  ClickHouse in Terraform on 2026-12-30.)
+- Not yet: images pushed to a registry, a schema registry and EMQX for prod.
+  (Network policies came on 2026-12-24; TimescaleDB, ClickHouse and Vault in
+  Terraform on 2026-12-30.)
 
 ## Update, 2026-12-24: network policies
 
@@ -179,4 +179,35 @@ validated, not applied.
   for a moment, so a batch redelivered then can be counted twice in the rollups
   (`npm run analytics:rebuild` repairs it). Everything stays one region's stores;
   ADR 0016 covers regions.
+
+## Update, 2026-12-30: Vault in Terraform
+
+Written and validated, not applied.
+
+- **Vault on EKS** (`deploy/terraform/aws/vault.tf`): the official chart, pinned,
+  installed by Terraform's Helm provider into the `vault` namespace. Three servers
+  share integrated Raft storage, so losing one keeps Vault up. AWS KMS unseals
+  them, so a restarted pod comes back without anyone typing unseal keys; the pods
+  reach KMS through EKS Pod Identity, with no keys stored anywhere. The listener
+  and Raft joins take TLS only, with a certificate from the stores' CA. Data and
+  audit logs each have their own volume.
+- **The services trust it.** Terraform puts the CA in the `vault-ca` Secret of the
+  `majid` namespace, and the prod overlay's Vault annotations point the agents at
+  it (`tls-secret`, `ca-cert`).
+- **What Vault holds** (`deploy/terraform/vault-config`, a second configuration
+  applied once Vault is initialized): a kv-v2 mount at `secret/`, a policy that
+  reads only `secret/data/majid/<env>`, Kubernetes sign-in whose `majid` role gives
+  that policy to the release namespace's pods (what the chart's annotations ask
+  for), and a file audit log. The secret values themselves are written by an
+  operator with `vault kv put`, so they never enter Terraform's state; its README
+  has the steps, including `vault operator init`, whose recovery keys and root
+  token stay offline.
+- **Checks.** The deploy check validates both configurations, renders the chart
+  values and checks them (TLS, three servers joining, KMS unseal), and in CI also
+  renders the pinned chart with those values and validates the manifests.
+- **Open.** One Terraform configuration both makes the cluster and installs into
+  it, so the first apply needs the cluster to come up before the Helm and
+  Kubernetes providers connect (apply with `-target=aws_eks_node_group.default`
+  first, or split the Vault release out if that proves awkward). Vault's own
+  certificate is renewed like the stores' (apply again, then restart the pods).
 

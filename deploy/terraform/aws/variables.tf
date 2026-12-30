@@ -116,3 +116,9 @@ variable "archive_glacier_after_days" {
   type        = number
   default     = 180
 }
+
+variable "vault_chart_version" {
+  description = "Version of the hashicorp/vault Helm chart."
+  type        = string
+  default     = "0.29.1"
+}
