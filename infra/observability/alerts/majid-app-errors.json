@@ -1,0 +1,20 @@
+{
+  "name": "majid-app-errors",
+  "description": "Ibn Majid services logged 5 or more ERROR or FATAL lines in 5 minutes (from their own logs, shipped as OTLP). Open the logs stream, filter on service_name and severity, and follow the trace_id on a line to its trace.",
+  "stream_type": "logs",
+  "stream_name": "default",
+  "is_real_time": false,
+  "query_condition": {
+    "type": "sql",
+    "sql": "SELECT service_name, count(*) AS lines FROM \"default\" WHERE service_name LIKE 'majid-%' AND severity IN ('ERROR', 'FATAL') GROUP BY service_name HAVING count(*) >= 5"
+  },
+  "trigger_condition": {
+    "period": 5,
+    "operator": ">=",
+    "threshold": 1,
+    "frequency": 1,
+    "frequency_type": "minutes",
+    "silence": 15
+  },
+  "enabled": true
+}

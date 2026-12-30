@@ -1,3 +1,4 @@
+import { flushLogs, serviceLogger } from "@majid/telemetry";
 /**
  * The edge agent for one vehicle (plan 11). Records a signed fix every
  * EDGE_INTERVAL_MS into its buffer and uploads the backlog to the mTLS gateway
@@ -12,7 +13,6 @@
  */
 import { mkdirSync, readFileSync } from "node:fs";
 import { dirname } from "node:path";
-import { pino } from "pino";
 import { importSigningKey } from "bayt-al-hikma/signing";
 import { EdgeAgent } from "./agent.ts";
 import { FixBuffer } from "./buffer.ts";
@@ -20,7 +20,7 @@ import { EdgeAssetState } from "./state.ts";
 import { failoverSender, failoverSyncSender, gatewayPool, httpsSender, httpsSyncSender } from "./transport.ts";
 import { Uploader } from "./uploader.ts";
 
-const log = pino({ name: "edge-agent" });
+const log = serviceLogger("edge-agent");
 const env = process.env;
 const deviceId = env.EDGE_DEVICE_ID ?? "van-0001";
 const pki = env.GATEWAY_TLS_DIR ?? ".tmp/pki";
@@ -93,7 +93,7 @@ const up = setInterval(() => {
 }, uploadMs);
 const stats = setInterval(() => log.info({ recorded: agent.recorded, pending: buffer.pending(), dropped: buffer.dropped, ...uploader.stats, region: pool?.current().name }, "progress"), 15_000);
 
-function stop() {
+async function stop() {
   clearInterval(rec);
   clearInterval(up);
   clearInterval(stats);
@@ -101,7 +101,8 @@ function stop() {
   pool?.stop();
   buffer.close();
   state.close();
+  await flushLogs();
   process.exit(0);
 }
-process.once("SIGINT", stop);
-process.once("SIGTERM", stop);
+process.once("SIGINT", () => void stop());
+process.once("SIGTERM", () => void stop());

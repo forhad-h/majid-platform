@@ -1,0 +1,20 @@
+{
+  "name": "majid-mqtt-sign-ins-refused",
+  "description": "The MQTT bridge refused 20 or more device sign-ins in 5 minutes: a revoked or unregistered device retrying, a certificate that doesn't match its pin, or someone probing the device listener. The log lines name the device and why.",
+  "stream_type": "logs",
+  "stream_name": "default",
+  "is_real_time": false,
+  "query_condition": {
+    "type": "sql",
+    "sql": "SELECT count(*) AS refused FROM \"default\" WHERE service_name = 'majid-mqtt-bridge' AND body = 'mqtt sign-in refused' HAVING count(*) >= 20"
+  },
+  "trigger_condition": {
+    "period": 5,
+    "operator": ">=",
+    "threshold": 1,
+    "frequency": 1,
+    "frequency_type": "minutes",
+    "silence": 30
+  },
+  "enabled": true
+}

@@ -1,5 +1,4 @@
-import { pino } from "pino";
-import { startServiceTelemetry } from "@majid/telemetry";
+import { flushLogs, serviceLogger, startServiceTelemetry } from "@majid/telemetry";
 import { createPool } from "@majid/db";
 import { createKafka, telemetryTopics } from "@majid/kafka";
 import { loadConfig } from "./config.ts";
@@ -9,7 +8,7 @@ import { TelemetryRepository } from "./repository.ts";
 // First: spans and metrics (OTLP to the Collector when OTEL_EXPORTER_OTLP_ENDPOINT is set).
 const telemetry = startServiceTelemetry("majid-telemetry-writer");
 
-const log = pino({ name: "telemetry-writer" });
+const log = serviceLogger("telemetry-writer");
 const config = loadConfig();
 const pool = createPool();
 const writer = new TelemetryWriter({
@@ -31,6 +30,7 @@ async function shutdown(signal: string) {
   await writer.stop().catch((e) => log.error(e));
   await pool.end().catch((e) => log.error(e));
   await telemetry.shutdown().catch(() => {});
+  await flushLogs();
   process.exit(0);
 }
 process.once("SIGINT", () => void shutdown("SIGINT"));

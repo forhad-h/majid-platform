@@ -6,9 +6,10 @@
  * otherwise every call here is a no-op.
  */
 import { SpanKind, SpanStatusCode, context, trace, type Context, type Span } from "@opentelemetry/api";
-import type { FastifyInstance, FastifyRequest } from "fastify";
+import type { FastifyBaseLogger, FastifyInstance, FastifyRequest, FastifyServerOptions } from "fastify";
 import { extractTraceContext, getTracer, injectTraceContext, lazyHistogram, telemetrySettingsFromEnv } from "bayt-al-hikma/telemetry";
-import { startTelemetry, type RunningTelemetry, type StartTelemetryOptions } from "bayt-al-hikma/telemetry-node";
+import { OtlpLogStream, startTelemetry, type RunningTelemetry, type StartTelemetryOptions } from "bayt-al-hikma/telemetry-node";
+import { pino, type Logger } from "pino";
 
 export { extractTraceContext, getTracer, injectTraceContext, lazyCounter, lazyHistogram, withSpan } from "bayt-al-hikma/telemetry";
 export type { RunningTelemetry } from "bayt-al-hikma/telemetry-node";
@@ -26,6 +27,38 @@ export function startServiceTelemetry(
     telemetrySettingsFromEnv(env, { serviceName, namespace: NAMESPACE, environment: env.NODE_ENV ?? "development" }),
     options,
   );
+}
+
+const shipping = new Set<OtlpLogStream>();
+
+/**
+ * A service's logger: pino JSON on stdout as before, and with an OTLP endpoint
+ * (`OTEL_EXPORTER_OTLP_ENDPOINT`) the same lines to the Collector as OTLP logs
+ * (bayt-al-hikma's OtlpLogStream), as `majid-<name>`, so alerts can watch them.
+ * Each line carries the active span's trace and span ids.
+ */
+export function serviceLogger(name: string, env: NodeJS.ProcessEnv = process.env): Logger {
+  const level = env.LOG_LEVEL ?? "info";
+  const mixin = () => {
+    const sc = trace.getActiveSpan()?.spanContext();
+    return sc && sc.traceId !== "00000000000000000000000000000000" ? { trace_id: sc.traceId, span_id: sc.spanId } : {};
+  };
+  const settings = telemetrySettingsFromEnv(env, { serviceName: `majid-${name}`, namespace: NAMESPACE, environment: env.NODE_ENV ?? "development" });
+  if (settings.exporter !== "otlp") return pino({ name, level, mixin });
+  const otlp = new OtlpLogStream(settings);
+  shipping.add(otlp);
+  return pino({ name, level, mixin }, pino.multistream([{ stream: process.stdout, level: level as pino.Level }, { stream: otlp, level: level as pino.Level }]));
+}
+
+/** Fastify's logger options for a level config or a logger from `serviceLogger`. */
+export function fastifyLogging(logger: FastifyServerOptions["logger"] | FastifyBaseLogger | undefined): Pick<FastifyServerOptions, "logger" | "loggerInstance"> {
+  if (logger && typeof logger === "object" && typeof (logger as FastifyBaseLogger).child === "function") return { loggerInstance: logger as FastifyBaseLogger };
+  return { logger: (logger as FastifyServerOptions["logger"]) ?? false };
+}
+
+/** Sends the log lines still waiting for the Collector; call before exiting. */
+export async function flushLogs(): Promise<void> {
+  await Promise.allSettled([...shipping].map((s) => s.flush()));
 }
 
 /** W3C trace headers for the active span (empty without one), for Kafka messages. */
