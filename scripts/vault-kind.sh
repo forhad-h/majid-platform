@@ -61,9 +61,13 @@ kubectl -n "$NS" create secret generic vault-ca --dry-run=client -o yaml --from-
 # The values Terraform renders, without the KMS seal.
 (cd "$WORK" && echo "templatefile(\"$ROOT/deploy/terraform/aws/vault-values.yaml.tftpl\", {region = \"\", kms_key_id = \"\", replicas = 3})" |
   timeout 60 terraform console) | sed '1d;$d' > "$WORK/values.yaml"
+# kind has one node, so the chart's rule of one server (and one injector) per node
+# is dropped here; EKS spreads them over three.
 helm upgrade --install vault "$WORK/vault-helm-$version" -n vault -f "$WORK/values.yaml" \
-  --set server.dataStorage.size=1Gi --set server.auditStorage.size=1Gi >/dev/null || fail "helm install of the vault chart"
+  --set server.dataStorage.size=1Gi --set server.auditStorage.size=1Gi \
+  --set server.affinity="" --set injector.affinity="" >/dev/null || fail "helm install of the vault chart"
 for i in 0 1 2; do
+  for _ in $(seq 1 60); do kubectl -n vault get "pod/vault-$i" >/dev/null 2>&1 && break; sleep 2; done
   kubectl -n vault wait --for=jsonpath='{.status.phase}'=Running "pod/vault-$i" --timeout=300s >/dev/null || fail "vault-$i did not start"
 done
 ok "vault chart $version installed: three servers, injector, TLS from the store CA"
