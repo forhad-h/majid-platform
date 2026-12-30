@@ -73,6 +73,12 @@ region:
   name: ""
   # Every region's name, this one included, e.g. [eu, us, ap].
   all: []
+  # One region's schema registry gives out schema ids; the others hold copies with
+  # the same ids (ADR 0016). In every other region, that registry's URL: producers
+  # register there (falling back to this region's copy while it is unreachable)
+  # and services.state-mirror keeps this region's registry a copy of it. Empty in
+  # that region and with one region. networkPolicy.egress.to must allow it.
+  schemaRegistryLeader: ""
   mirror:
     enabled: false
     image: apache/kafka:3.9.1

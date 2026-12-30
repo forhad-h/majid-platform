@@ -9,14 +9,19 @@
  * on region a, nothing left in its buffer, and a vehicle state edit made in region
  * a before the outage and one made in region b during it in every region's
  * document, and a geofence and a device made in region a and changed in region b
- * during the outage, the same in every region. Writes .tmp/regions/report.json.
+ * during the outage, the same in every region. Schema ids are region a's in every
+ * region's registry: the telemetry schema's, and a new schema registered in a
+ * during the run reaches b and c with its id, and a gateway restarted in region c
+ * while a (the leader registry) is down starts with c's copy. Writes
+ * .tmp/regions/report.json.
  *
  *   make regions-up && make regions-demo
  */
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { SchemaRegistryClient, TELEMETRY_SUBJECT } from "@majid/kafka";
 import { AgentDriver, Observer, RegionStack, converge, missingFixes, percentile, waitFor } from "./harness.ts";
-import { REGIONS } from "./topology.ts";
+import { PORTS, REGIONS, SCHEMA_LEADER } from "./topology.ts";
 
 const env = process.env;
 const STEADY_MS = Number(env.REGIONS_STEADY_MS ?? 15_000);
@@ -37,6 +42,32 @@ const device = await stack.device(`van-regions-${run}`, `regions-demo-${run}`);
 for (const r of REGIONS) await stack.startRegion(r);
 stack.superviseMirrors();
 say("all three regions up (gateway and writer each)");
+
+// One schema registry gives out ids (region a's); b and c hold copies with the same
+// ids, so a record copied between regions means the same schema everywhere.
+const telemetryIds = await stack.schemaIds(TELEMETRY_SUBJECT);
+say(`telemetry schema ids: ${JSON.stringify(telemetryIds)}`);
+const newSubject = `regions-demo-${run}-value`;
+const newId = await new SchemaRegistryClient({ url: `http://localhost:${PORTS[SCHEMA_LEADER].schemaRegistry}` }).register(newSubject, {
+  schema: `syntax = "proto3"; package regions_demo; message Probe${run.replace(/[^a-z0-9]/gi, "")} { string note = 1; }`,
+  schemaType: "PROTOBUF",
+});
+const schemaCopyStart = Date.now();
+let newIds: Record<string, number | null> = {};
+const schemaCopied = await waitFor(
+  "the new schema in every region's registry",
+  async () => {
+    newIds = await stack.schemaIds(newSubject);
+    return REGIONS.every((r) => newIds[r] === newId);
+  },
+  30_000,
+  500,
+).then(
+  () => true,
+  () => false,
+);
+const schemaCopyMs = Date.now() - schemaCopyStart;
+say(schemaCopied ? `a new schema registered in region a reached b and c with id ${newId} after ${schemaCopyMs} ms` : `the new schema did not reach every region: ${JSON.stringify(newIds)}`);
 
 const observer = new Observer(["b", "c"], device.source);
 await observer.start();
@@ -66,6 +97,15 @@ const killAt = Date.now();
 const acceptedByA = [...driver.accepted].filter(([, a]) => a.region === "a").map(([id]) => id);
 await stack.killRegion("a");
 say("region a killed: broker, MirrorMaker 2, gateway and writer");
+// A gateway starting in region c while the leader registry is down (a new pod, a
+// deploy) takes the telemetry schema's id from c's copy.
+const restartAt = Date.now();
+await stack.restart("c", "gateway");
+const gatewayStartedWithoutLeader = await stack.waitGatewayReady("c").then(
+  () => true,
+  () => false,
+);
+say(gatewayStartedWithoutLeader ? `gateway c restarted with region a down, ready after ${Date.now() - restartAt} ms` : "gateway c did not start with region a down");
 // Fixes a had accepted that b had not seen when a died: they waited on a's disk.
 const inB = observer.seenIn("b", killAt);
 const notYetCopied = acceptedByA.filter((id) => !inB.has(id)).length;
@@ -138,6 +178,13 @@ const checks = [
   ...REGIONS.map((r) => ({ name: `region ${r} stores every fix`, ok: stored[r] === recorded, detail: `${stored[r]} of ${recorded}` })),
   { name: "agent back on region a", ok: backOnA !== undefined, detail: backOnA ? `${backOnA.at - restoreAt} ms after the restore began` : "never" },
   { name: "agent buffer empty", ok: driver.buffer.pending() === 0, detail: `${driver.buffer.pending()} left` },
+  {
+    name: "telemetry schema id the same in every region",
+    ok: REGIONS.every((r) => telemetryIds[r] !== null && telemetryIds[r] === telemetryIds[SCHEMA_LEADER]),
+    detail: JSON.stringify(telemetryIds),
+  },
+  { name: "new schema copied to every region with its id", ok: schemaCopied, detail: schemaCopied ? `id ${newId} after ${schemaCopyMs} ms` : JSON.stringify(newIds) },
+  { name: "gateway starts with the leader registry down", ok: gatewayStartedWithoutLeader, detail: gatewayStartedWithoutLeader ? "region c" : "not ready" },
   ...REGIONS.map((r) => ({
     name: `region ${r} has the renamed geofence and the revoked van`,
     ok: recordsOk(records[r]),
@@ -171,6 +218,7 @@ const report = {
   converged_ms: convergedMs,
   vehicle_state: { converged: stateConverged, ms: stateMs, by_region: stateByRegion },
   records: { geofence: fenceId, spare_van: spare, by_region: records },
+  schemas: { leader: SCHEMA_LEADER, telemetry_ids: telemetryIds, copied_subject: newSubject, copied_id: newId, copy_ms: schemaCopied ? schemaCopyMs : null },
   checks,
   pass: checks.every((c) => c.ok),
 };

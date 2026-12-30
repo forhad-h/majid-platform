@@ -11,7 +11,16 @@ import { createWriteStream, existsSync, mkdirSync, readFileSync, rmSync } from "
 import { join, resolve } from "node:path";
 import { decodeTelemetryMessage } from "@majid/contracts";
 import { createPool, migrate, type Pool } from "@majid/db";
-import { createKafka, ensureTopics, registerTelemetrySchema, schemaRegistryFromEnv, telemetryTopics, topicLayout, type Consumer } from "@majid/kafka";
+import {
+  createKafka,
+  ensureTopics,
+  registerTelemetrySchema,
+  schemaRegistryFromEnv,
+  schemaRegistryLeaderFromEnv,
+  telemetryTopics,
+  topicLayout,
+  type Consumer,
+} from "@majid/kafka";
 import { importSigningKey } from "bayt-al-hikma/signing";
 import { sourceRegionOf } from "bayt-al-hikma/failover";
 import { PgDeviceRegistry, type Device } from "@majid/devices";
@@ -111,7 +120,8 @@ export class RegionStack {
       await migrate(this.db(r));
       const kafka = createKafka(`regions-setup-${r}`, { brokers: [env.KAFKA_BROKERS!] });
       await ensureTopics(kafka, topicLayout(env));
-      await registerTelemetrySchema(schemaRegistryFromEnv(env));
+      // Region a first: b and c register at a's registry and copy its ids.
+      await registerTelemetrySchema(schemaRegistryFromEnv(env), schemaRegistryLeaderFromEnv(env));
       this.log(`region ${r}: database, topics (${telemetryTopics(env).join(", ")}) and schema ready`);
     }
   }
@@ -177,6 +187,7 @@ export class RegionStack {
           GATEWAY_PROBE_MS: "1000",
           WRITER_GROUP_ID: `majid-writer-${region}`,
           STATE_MIRROR_GROUP_ID: `majid-state-mirror-${region}`,
+          SCHEMA_COPY_INTERVAL_MS: "2000",
           OUTBOX_TRANSACTIONAL_ID: `majid-outbox-relay-${region}`,
           LOG_LEVEL: "warn",
           KAFKA_LOG_LEVEL: process.env.KAFKA_LOG_LEVEL ?? "warn",
@@ -214,6 +225,19 @@ export class RegionStack {
     this.start(region, "mirror");
     this.start(region, "gateway");
     await this.waitGatewayReady(region);
+  }
+
+  /** Restarts one service (as a new pod would start), e.g. to start a gateway while another region is down. */
+  async restart(region: Region, service: Service): Promise<void> {
+    await this.stop(region, service);
+    this.start(region, service);
+  }
+
+  /** The id each region's registry gives a subject's latest version (null where it has none or can't be reached). */
+  async schemaIds(subject: string): Promise<Record<Region, number | null>> {
+    const out = {} as Record<Region, number | null>;
+    for (const r of REGIONS) out[r] = await schemaRegistryFromEnv(regionEnv(r)).getVersion(subject).then((v) => v.id, () => null);
+    return out;
   }
 
   /** Answers /readyz 200 (its broker answers too). Uses the device CA's client certificate. */
