@@ -244,9 +244,14 @@ applied).
   CA: the cluster forms over TLS, the standby becomes synchronous, 50 rows are
   committed, the primary is killed, Patroni promotes the standby (32 seconds in the
   first run), all 50 rows are there and the new primary takes writes, and the old
-  primary rejoins as a standby with every row. It found one error in the settings:
+  primary rejoins as a standby with every row. It found two errors in the settings:
   Patroni's own connections went over TCP to `localhost`, whose name the node's
-  certificate doesn't carry, so bootstrap failed; they now use the Unix socket.
+  certificate doesn't carry, so bootstrap failed, and so did the standby's check of
+  its own replication position, which kept it from ever taking over. Both now use
+  the Unix socket. The check waits until Patroni has recorded the standby as
+  synchronous in etcd before killing the primary: Patroni promotes only that
+  standby, and in the second or so after PostgreSQL first reports it synchronous a
+  failover would wait for a person.
 - **Recovery time** is about the lock's 30 seconds plus up to 20 seconds for the load
   balancer's health checks. Writes in that window fail and are retried.
 

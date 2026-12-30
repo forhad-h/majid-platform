@@ -17,9 +17,11 @@ names=(timescale-1 timescale-2 witness-3)
 cleanup() {
   docker rm -f majid-tsfail-timescale-1 majid-tsfail-timescale-2 majid-tsfail-etcd-timescale-1 majid-tsfail-etcd-timescale-2 majid-tsfail-etcd-witness-3 >/dev/null 2>&1 || true
   docker network rm "$NET" >/dev/null 2>&1 || true
+  # The node directories belong to the containers' postgres user (1000).
+  sudo chown -R "$(id -u)" "$work"
   rm -rf "$work"
 }
-trap cleanup EXIT
+[ -n "${KEEP_CONTAINERS:-}" ] || trap cleanup EXIT
 
 CLOUD_INIT_OUT="$work/rendered" deploy/terraform/aws/cloud-init/check.sh >/dev/null
 # One heredoc of a rendered script, by its opening line.
@@ -49,7 +51,7 @@ done
 sudo chown -R 1000:1000 "$work/timescale-1" "$work/timescale-2" "$work/timescale-1.yml" "$work/timescale-2.yml"
 sudo chmod 600 "$work/timescale-1/server.key" "$work/timescale-2/server.key"
 for n in timescale-1 timescale-2; do
-  docker run -d --name "majid-tsfail-$n" --network "$NET" --network-alias "$n.$Z" \
+  docker run -d --name "majid-tsfail-$n" --network "$NET" --network-alias "$n.$Z" ${PATRONI_LOG_LEVEL:+-e PATRONI_LOG_LEVEL=$PATRONI_LOG_LEVEL} \
     -v "$work/$n:/certs:ro" -v "$work/$n.yml:/etc/patroni.yml:ro" --entrypoint patroni "$IMAGE" /etc/patroni.yml >/dev/null
 done
 # etcd: the rendered environment file, as the etcd binary reads it. On the TimescaleDB
@@ -80,8 +82,10 @@ wait_for "$other as a streaming standby" 90 has_standby "$other"
 echo "timescale failover: $first is primary, $other streams from it (etcd and Patroni over TLS)"
 
 # Synchronous mode: once Patroni names the standby synchronous, each commit returns
-# only after the standby has it.
-is_sync() { [ "$(psql_on "$first" -c "SELECT sync_state FROM pg_stat_replication" 2>/dev/null)" = sync ]; }
+# only after the standby has it. PostgreSQL reports it sync a moment before Patroni
+# records it in etcd, and Patroni promotes only the standby etcd names, so wait
+# for both (Patroni's /sync answers 200 on that standby).
+is_sync() { [ "$(psql_on "$first" -c "SELECT sync_state FROM pg_stat_replication" 2>/dev/null)" = sync ] && api "$other" sync; }
 wait_for "$other to be the synchronous standby" 60 is_sync
 psql_on "$first" -c "CREATE EXTENSION IF NOT EXISTS timescaledb" -c "CREATE TABLE fixes (ts timestamptz NOT NULL, n int)" \
   -c "SELECT create_hypertable('fixes', 'ts')" >/dev/null
@@ -94,6 +98,12 @@ killed=$(date +%s)
 promoted() { api "$other" primary; }
 wait_for "$other to be promoted" 60 promoted
 echo "timescale failover: $first killed; Patroni promoted $other after $(($(date +%s) - killed)) s"
+# Patroni reaches its own node only over the Unix socket: a TLS attempt to localhost
+# fails the certificate's name check and, for the replication connection, stops
+# the standby from proving it is the healthiest node, so it is never promoted.
+if docker logs "majid-tsfail-$other" 2>&1 | grep -q 'does not match host name "localhost"'; then
+  echo "timescale failover: Patroni on $other tried TLS to localhost"; exit 1
+fi
 rows=$(psql_on "$other" -c "SELECT count(*) FROM fixes")
 [ "$rows" = 50 ] || { echo "timescale failover: $rows of 50 acknowledged rows on the new primary"; exit 1; }
 psql_on "$other" -c "INSERT INTO fixes VALUES (now(), 51)" >/dev/null

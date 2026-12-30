@@ -156,9 +156,11 @@ postgresql:
   data_dir: $DATA
   bin_dir: /usr/lib/postgresql/$PG/bin
   pgpass: /var/lib/postgresql/.pgpass_patroni
-  # Patroni's own connections to this node go over its Unix socket; its certificate
-  # names the node, not localhost, so TLS to localhost would fail the name check.
+  # Patroni's own connections to this node, replication ones included, go over
+  # its Unix socket; its certificate names the node, not localhost, so TLS to
+  # localhost would fail the name check.
   use_unix_socket: true
+  use_unix_socket_repl: true
   parameters:
     unix_socket_directories: /var/run/postgresql
   authentication:
@@ -174,6 +176,7 @@ postgresql:
       sslrootcert: /etc/postgresql/majid/ca.crt
   pg_hba:
     - local all all peer
+    - local replication replicator scram-sha-256
     - hostssl replication replicator $VPC_CIDR scram-sha-256
     - hostssl all postgres $VPC_CIDR scram-sha-256
     - hostssl majid majid $VPC_CIDR scram-sha-256
