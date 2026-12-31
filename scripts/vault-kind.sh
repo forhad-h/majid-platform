@@ -121,7 +121,7 @@ terraform {
 }
 TF
 export VAULT_ADDR=https://127.0.0.1:18200 VAULT_CACERT=$pki/ca.crt VAULT_TOKEN
-(cd "$tf" && terraform init -input=false >/dev/null && terraform apply -input=false -auto-approve \
+(cd "$tf" && terraform init -input=false >/dev/null && terraform apply -input=false -auto-approve -no-color \
   -var environment="$ENVIRONMENT" -var namespace="$NS" >"$WORK/apply.log" 2>&1) || { tail -30 "$WORK/apply.log" >&2; fail "terraform apply of vault-config"; }
 ok "vault-config applied: $(grep -o 'Apply complete.*' "$WORK/apply.log")"
 
@@ -152,7 +152,9 @@ networkPolicy:
 YAML
 secrets=$(kubectl -n "$NS" get secret -l "app.kubernetes.io/instance=$RELEASE" -o name | grep -c -- '-secrets$' || true)
 [[ $secrets == 0 ]] || fail "the release still has its Kubernetes Secret"
-gw=$(kubectl -n "$NS" get pod -l "app.kubernetes.io/instance=$RELEASE,app.kubernetes.io/name=ingest-gateway" -o jsonpath='{.items[0].metadata.name}')
+# The newest gateway pod (one from before the upgrade may still be shutting down).
+gw=$(kubectl -n "$NS" get pod -l "app.kubernetes.io/instance=$RELEASE,app.kubernetes.io/name=ingest-gateway" \
+  --sort-by=.metadata.creationTimestamp -o jsonpath='{.items[-1:].metadata.name}')
 grep -qw vault-agent-init <<<"$(kubectl -n "$NS" get pod "$gw" -o jsonpath='{.spec.initContainers[*].name}')" || fail "no Vault Agent in the gateway pod"
 kubectl -n "$NS" exec "$gw" -c ingest-gateway -- sh -c 'grep -q "^export DATABASE_URL=\"postgres://" /vault/secrets/env' ||
   fail "the gateway's /vault/secrets/env has no DATABASE_URL"
