@@ -119,9 +119,17 @@ CI); the chart takes the same settings for real clusters.
   down starts with c's copy. Choosing another leader when the leader region is lost
   for good is a manual change of `region.schemaRegistryLeader`.
 - Geofences and devices registered in one region reach the others, so a device no
-  longer has to be registered in every region it may fail over to. Last writer
-  wins on the whole record: two regions changing different fields of one geofence
-  at once keep only the later change. A revocation reaches the other regions within
+  longer has to be registered in every region it may fail over to. Since
+  2026-12-31 geofences merge field by field: each geofence keeps the version of the
+  last change to its name, description, polygon, on/off switch and each alert rule
+  (`entity_versions.field_versions`), a change carries those versions, and a region
+  takes only the fields a copy changed more recently than it did
+  (`mergeFieldVersions` in `bayt-al-hikma/failover` 0.22.0). So a rename in one
+  region and a switch-off in another at the same time both survive; the same field
+  changed in both goes to the later change (ties to the larger region name) in every
+  region. A delete still wins over any change older than it. Devices stay last
+  writer wins on the whole record (their changes are single fields anyway: a status,
+  a rate limit). A revocation reaches the other regions within
   a second or so, then up to the registry cache's 30 seconds in their gateways.
   Vehicle state converges everywhere, usually
   within a second of the edit; two regions editing the same field at once end with

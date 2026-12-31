@@ -2,7 +2,8 @@
  * Geofence and device changes copied between regions (ADR 0016, 2026-12-30), with
  * two databases standing in for regions a and b: each change carries a version,
  * the other region applies it only when it is newer (last writer wins), a delete
- * keeps a tombstone, and nothing applied is published again. The Kafka path
+ * keeps a tombstone, and nothing applied is published again. Geofences merge field
+ * by field (2026-12-31): different fields changed in two regions at once both survive. The Kafka path
  * (outbox, MirrorMaker 2, state mirror) runs in the three-region demo.
  */
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -116,12 +117,81 @@ describe("geofences across regions", () => {
     fenceIds.push(g.id);
     const entity = `geofence:${g.id}`;
     const ahead = new Date(Date.now() + 3_600_000).toISOString();
-    const fromFuture = { ...(await published<Geofence>(a, entity)), type: "geofence.updated", at: ahead, data: { ...g, name: `Yard ${run} (ahead)` } };
+    const fromFuture = {
+      ...(await published<Geofence>(a, entity)),
+      type: "geofence.updated",
+      at: ahead,
+      data: { ...g, name: `Yard ${run} (ahead)` },
+      field_versions: { name: { at: ahead, origin: "c" } },
+    };
     expect(await fencesIn(a).applyRemote(fromFuture, "c")).toBe("applied");
     await as("a", () => fencesIn(a).update(g.id, { name: `Yard ${run} (local)` }));
     const local = await published<Geofence>(a, entity);
     expect(Date.parse(local.at)).toBe(Date.parse(ahead) + 1);
     await as("a", () => fencesIn(a).delete(g.id));
+  });
+});
+
+describe("geofences merged field by field", () => {
+  it("keeps a rename made in one region and a switch-off made in the other at the same time", async () => {
+    const g = await as("a", () => fencesIn(a).create({ name: `Gate ${run}`, polygon: square(8.7, 47.5, 0.02) }));
+    fenceIds.push(g.id);
+    const entity = `geofence:${g.id}`;
+    const created = await published<Geofence>(a, entity);
+    expect(Object.keys(created.field_versions ?? {}).sort()).toEqual(["active", "description", "name", "polygon", "rules.enter", "rules.exit"]);
+    expect(created).not.toHaveProperty("changed");
+    expect(await fencesIn(b).applyRemote(created, "a")).toBe("applied");
+
+    // Before either hears of the other: a renames it; b switches it off and stops exit alerts.
+    await as("a", () => fencesIn(a).update(g.id, { name: `Gate ${run} (south)` }));
+    await as("b", () => fencesIn(b).update(g.id, { active: false, rules: { exit: false } }));
+    const fromA = await published<Geofence>(a, entity);
+    const fromB = await published<Geofence>(b, entity);
+    expect(fromA.field_versions!.name!.origin).toBe("a");
+    expect(fromA.field_versions!.active!.origin).toBe("a"); // still the create's
+    expect(fromB.field_versions!.active!.origin).toBe("b");
+    expect(fromB.field_versions!.name!.at).toBe(created.at);
+
+    expect(await fencesIn(b).applyRemote(fromA, "a")).toBe("applied");
+    expect(await fencesIn(a).applyRemote(fromB, "b")).toBe("applied");
+    for (const p of [a, b]) {
+      const now = (await fencesIn(p).get(g.id))!;
+      expect({ name: now.name, active: now.active, rules: now.rules }).toEqual({ name: `Gate ${run} (south)`, active: false, rules: { enter: true, exit: false } });
+    }
+    // Copies arriving again change nothing, in either order.
+    expect(await fencesIn(a).applyRemote(fromB, "b")).toBe("stale");
+    expect(await fencesIn(b).applyRemote(fromA, "a")).toBe("stale");
+    const audit = await listAudit(b, { resourceType: "geofence", resourceId: g.id });
+    expect(audit.at(-1)).toMatchObject({ actor: "region:a", details: { fields: ["name"] } });
+  });
+
+  it("settles the same field renamed in both regions the same way in each", async () => {
+    const g = await as("a", () => fencesIn(a).create({ name: `Lot ${run}`, polygon: square(8.8, 47.6, 0.02) }));
+    fenceIds.push(g.id);
+    const entity = `geofence:${g.id}`;
+    expect(await fencesIn(b).applyRemote(await published<Geofence>(a, entity), "a")).toBe("applied");
+    await as("a", () => fencesIn(a).update(g.id, { name: `Lot ${run} (a)` }));
+    await as("b", () => fencesIn(b).update(g.id, { name: `Lot ${run} (b)` }));
+    const fromA = await published<Geofence>(a, entity);
+    const fromB = await published<Geofence>(b, entity);
+    await fencesIn(b).applyRemote(fromA, "a");
+    await fencesIn(a).applyRemote(fromB, "b");
+    const later = Date.parse(fromB.at) >= Date.parse(fromA.at) ? `Lot ${run} (b)` : `Lot ${run} (a)`;
+    expect((await fencesIn(a).get(g.id))!.name).toBe(later);
+    expect((await fencesIn(b).get(g.id))!.name).toBe(later);
+  });
+
+  it("takes a change without field versions (from before they existed) whole when it is newer", async () => {
+    const g = await as("a", () => fencesIn(a).create({ name: `Old ${run}`, polygon: square(8.9, 47.7, 0.02) }));
+    fenceIds.push(g.id);
+    const entity = `geofence:${g.id}`;
+    const created = await published<Geofence>(a, entity);
+    const { field_versions: _, ...legacy } = created;
+    expect(await fencesIn(b).applyRemote(legacy, "a")).toBe("applied");
+    const later = { ...legacy, type: "geofence.updated", at: new Date(Date.parse(created.at) + 1000).toISOString(), data: { ...g, name: `Old ${run} (renamed)`, active: false } };
+    expect(await fencesIn(b).applyRemote(later, "a")).toBe("applied");
+    expect(await fencesIn(b).get(g.id)).toMatchObject({ name: `Old ${run} (renamed)`, active: false });
+    expect(await fencesIn(b).applyRemote(legacy, "a")).toBe("stale");
   });
 });
 
