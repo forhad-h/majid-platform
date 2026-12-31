@@ -8,11 +8,11 @@ resource "aws_security_group" "data" {
   vpc_id      = aws_vpc.this.id
 
   ingress {
-    description = "Kafka (TLS)"
+    description = "Kafka (TLS), from this VPC and from the other regions' MirrorMaker 2"
     from_port   = 9094
     to_port     = 9094
     protocol    = "tcp"
-    cidr_blocks = [var.vpc_cidr]
+    cidr_blocks = concat([var.vpc_cidr], var.peer_cidrs)
   }
   ingress {
     description = "Redis"

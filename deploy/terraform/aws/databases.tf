@@ -174,6 +174,10 @@ resource "aws_route53_zone" "internal" {
   vpc {
     vpc_id = aws_vpc.this.id
   }
+  # deploy/terraform/regions associates the other regions' VPCs with this zone.
+  lifecycle {
+    ignore_changes = [vpc]
+  }
 }
 
 resource "aws_route53_record" "store" {

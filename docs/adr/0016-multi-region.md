@@ -140,3 +140,22 @@ CI); the chart takes the same settings for real clusters.
   one value in every region, and the other kept as a conflict (ADR 0012).
 - The Terraform describes one region; three regions in AWS (MSK in each, Route 53
   failover) need the cloud account and were not built.
+
+## Update, 2027-01-01: more than one region in Terraform
+
+`deploy/terraform/aws` stays one region's stack, applied once per region with its
+own state. The `vpc_cidr` and the new `peer_cidrs` give each region its own address
+range and name the others'. Kafka and the schema registry port accept the others,
+the two links that cross regions (MirrorMaker 2, and the state mirror and schema
+registrations). `deploy/terraform/regions` is a separate state, applied after the
+regions, that reads their states:
+- it peers every pair of VPCs, with routes both ways;
+- it associates each region's private zone with the other regions' VPCs;
+- it refuses overlapping address ranges;
+- it outputs each region's MirrorMaker 2 sources.
+
+Three regions are written out, with one provider each, as the platform runs them;
+a fourth adds a provider and its pairs. Peering suits three regions (three links).
+Many more would call for a Transit Gateway. `terraform test` plans the links with
+mocked providers in CI. Nothing is applied: that needs an AWS account.
+

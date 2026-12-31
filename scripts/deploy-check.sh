@@ -33,6 +33,11 @@ if command -v terraform >/dev/null; then
   deploy/terraform/aws/cloud-init/check.sh
   terraform -chdir=deploy/terraform/aws init -backend=false -input=false >/dev/null
   terraform -chdir=deploy/terraform/aws validate
+  terraform -chdir=deploy/terraform/regions fmt -check -recursive
+  terraform -chdir=deploy/terraform/regions init -backend=false -input=false >/dev/null
+  terraform -chdir=deploy/terraform/regions validate
+  # Plans the links between three regions with mocked providers.
+  terraform -chdir=deploy/terraform/regions test
   terraform -chdir=deploy/terraform/vault-config fmt -check -recursive
   terraform -chdir=deploy/terraform/vault-config init -backend=false -input=false >/dev/null
   terraform -chdir=deploy/terraform/vault-config validate
