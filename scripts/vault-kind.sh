@@ -248,6 +248,8 @@ ok "a fix went from the gateway to the query API with the database password from
 
 # Only the release's namespace may sign in as role majid.
 kubectl create namespace vault-outsider --dry-run=client -o yaml | kubectl apply -f - >/dev/null
+# (A new namespace's default service account appears a moment after it.)
+for _ in $(seq 1 30); do kubectl -n vault-outsider get serviceaccount default >/dev/null 2>&1 && break; sleep 1; done
 outsider_token=$(kubectl -n vault-outsider create token default)
 if vault vault-0 write -format=json auth/kubernetes/login role=majid jwt="$outsider_token" >/dev/null 2>&1; then
   fail "a service account of another namespace signed in as role majid"
