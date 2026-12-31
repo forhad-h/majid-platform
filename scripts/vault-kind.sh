@@ -111,8 +111,16 @@ fi
 ok "three Vault servers unsealed, one Raft cluster with three voters over TLS"
 
 # deploy/terraform/vault-config, applied for real through a port-forward with the
-# root token (an operator's token in production), state kept locally.
-kubectl -n vault port-forward svc/vault 18200:8200 >/dev/null 2>&1 &
+# root token (an operator's token in production), state kept locally. The
+# port-forward goes to the active server (the chart's vault-active Service): one
+# picked from svc/vault can be a standby, which forwards each request to the active
+# one, and a forwarded request that fails after it took effect is retried by the
+# provider, which then finds its own mount already there ("path is already in use").
+for _ in $(seq 1 30); do
+  [[ -n $(kubectl -n vault get endpoints vault-active -o jsonpath='{.subsets[*].addresses[*].ip}' 2>/dev/null) ]] && break
+  sleep 2
+done
+kubectl -n vault port-forward svc/vault-active 18200:8200 >/dev/null 2>&1 &
 pf=$!
 trap 'kill $pf 2>/dev/null || true' EXIT
 sleep 3

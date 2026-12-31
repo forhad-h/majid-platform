@@ -6,6 +6,15 @@
 # analytics migrations with replicated engines, and checks that rows written on
 # either replica reach the other, also while one replica is down.
 #   make terraform-clickhouse-check   (needs Docker and terraform)
+#
+# With SERVICES_IMAGE (the services image; make terraform-clickhouse-services-check),
+# the analytics sink runs on top: a TCP load balancer that, like the AWS one, sends
+# 8443 to the replicas that answer /ping over HTTPS (every 10 s, two failures out);
+# a broker; and the ingest gateway and analytics sink, reaching ClickHouse as in AWS
+# (https://clickhouse.<zone>:8443, checked against the CA). A van reports every
+# 100 ms through the gateway while replica 1 is killed. Every fix the gateway
+# accepted must be in ClickHouse on replica 2 at once and on replica 1 once it is
+# back, with the sink never restarting.
 set -euo pipefail
 cd "$(dirname "$0")/../../../.."
 VERSION=24.8
@@ -13,7 +22,7 @@ Z=majid-staging.internal
 NET=majid-chrep
 work=$(mktemp -d)
 cleanup() {
-  docker rm -f majid-chrep-1 majid-chrep-2 majid-chrep-k >/dev/null 2>&1 || true
+  docker rm -f majid-chrep-1 majid-chrep-2 majid-chrep-k majid-chrep-lb majid-chrep-redpanda majid-chrep-gateway majid-chrep-sink >/dev/null 2>&1 || true
   docker network rm "$NET" >/dev/null 2>&1 || true
   rm -rf "$work"
 }
@@ -46,8 +55,10 @@ printf '<clickhouse><interserver_http_credentials><user>interserver</user><passw
 
 docker network create "$NET" >/dev/null
 for n in 1 2; do
+  port=()
+  [ "$n" = 1 ] && port=(-p 127.0.0.1:18124:8123)
   docker run -d --name "majid-chrep-$n" --network "$NET" --network-alias "clickhouse-$n.$Z" -e CLICKHOUSE_SKIP_USER_SETUP=1 \
-    $([ "$n" = 1 ] && echo "-p 127.0.0.1:18124:8123") \
+    "${port[@]}" \
     -v "$work/ch$n.xml:/etc/clickhouse-server/config.d/majid.xml" -v "$work/interserver.xml:/etc/clickhouse-server/config.d/interserver.xml" \
     -v "$work/clickhouse-$n:/etc/clickhouse-server/certs" "clickhouse/clickhouse-server:$VERSION" >/dev/null
 done
@@ -61,9 +72,9 @@ for n in 1 2; do
 done
 echo "clickhouse replicas: Keeper has a quorum over TLS"
 
-CLICKHOUSE_URL=http://localhost:18124 CLICKHOUSE_USER=default CLICKHOUSE_PASSWORD= CLICKHOUSE_REPLICATED=1 npm run -s analytics:migrate
+CLICKHOUSE_URL=http://localhost:18124 CLICKHOUSE_USER=default CLICKHOUSE_PASSWORD="" CLICKHOUSE_REPLICATED=1 npm run -s analytics:migrate
 engines=$(q 2 "SELECT engine FROM system.tables WHERE database = 'majid' AND engine LIKE '%MergeTree' FORMAT TSV")
-echo "$engines" | grep -qv '^Replicated' && { echo "clickhouse replicas: unreplicated table on replica 2: $engines"; exit 1; }
+grep -qv "^Replicated" <<<"$engines" && { echo "clickhouse replicas: unreplicated table on replica 2: $engines"; exit 1; }
 echo "clickhouse replicas: migrations made replicated tables on both"
 
 row() { echo "INSERT INTO majid.telemetry (ts, source, external_id, asset_type, lat, lon, h3_cell, event_id) VALUES (now64(3), 'check', '$1', 'vehicle', 47, 8, 0, '$1')"; }
@@ -84,3 +95,113 @@ docker start majid-chrep-1 >/dev/null
 for _ in $(seq 1 60); do count 1 >/dev/null 2>&1 && break; sleep 2; done
 wait_count 1 3
 echo "clickhouse replicas: replica 2 took a write with replica 1 down, and replica 1 caught up"
+
+[ -n "${SERVICES_IMAGE:-}" ] || exit 0
+svc=$SERVICES_IMAGE
+cat > "$work/haproxy.cfg" <<CFG
+global
+  log stdout format raw local0
+resolvers docker
+  nameserver dns 127.0.0.11:53
+  hold valid 1s
+defaults
+  mode tcp
+  log global
+  timeout connect 3s
+  timeout client 1h
+  timeout server 1h
+  default-server inter 10s fall 2 rise 2 resolvers docker init-addr libc,none
+frontend clickhouse
+  bind :8443
+  default_backend replicas
+backend replicas
+  option httpchk GET /ping
+  http-check expect status 200
+  server clickhouse-1 clickhouse-1.$Z:8443 check check-ssl verify required ca-file /certs/ca.crt verifyhost clickhouse-1.$Z
+  server clickhouse-2 clickhouse-2.$Z:8443 check check-ssl verify required ca-file /certs/ca.crt verifyhost clickhouse-2.$Z
+CFG
+chmod 644 "$work/haproxy.cfg"
+docker run -d --name majid-chrep-lb --network "$NET" --network-alias "clickhouse.$Z" \
+  -v "$work/haproxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro" -v "$work/ca.crt:/certs/ca.crt:ro" haproxy:3.0 >/dev/null
+docker run -d --name majid-chrep-redpanda --network "$NET" redpandadata/redpanda:v24.2.7 redpanda start --mode=dev-container --smp=1 --memory=1G \
+  --overprovisioned --kafka-addr=0.0.0.0:9092 --advertise-kafka-addr=majid-chrep-redpanda:9092 \
+  --schema-registry-addr=0.0.0.0:8081 --set redpanda.auto_create_topics_enabled=false --set redpanda.write_caching_default=false >/dev/null
+env_args=(-e "CLICKHOUSE_URL=https://clickhouse.$Z:8443" -e CLICKHOUSE_USER=default -e CLICKHOUSE_PASSWORD= -e CLICKHOUSE_REPLICATED=1
+  -e NODE_EXTRA_CA_CERTS=/certs/ca.crt -e KAFKA_BROKERS=majid-chrep-redpanda:9092 -e SCHEMA_REGISTRY_URL=http://majid-chrep-redpanda:8081
+  -e LOG_LEVEL=warn -v "$work/ca.crt:/certs/ca.crt:ro")
+wait_for() {
+  local what=$1 tries=$2; shift 2
+  for _ in $(seq 1 "$tries"); do "$@" && return 0; sleep 2; done
+  echo "clickhouse replicas: timed out waiting for $what"
+  exit 1
+}
+for step in packages/kafka/src/cli/create-topics.ts packages/kafka/src/cli/register-schemas.ts; do
+  s() { docker run --rm --network "$NET" "${env_args[@]}" "$svc" "$step" >/dev/null 2>&1; }
+  wait_for "$step" 60 s
+done
+# Restarted when they exit, as Kubernetes restarts a crashed pod.
+docker run -d --name majid-chrep-sink --network "$NET" --restart on-failure "${env_args[@]}" "$svc" services/analytics-sink/src/main.ts >/dev/null
+docker run -d --name majid-chrep-gateway --network "$NET" --restart on-failure -p 127.0.0.1:18481:8080 "${env_args[@]}" \
+  "$svc" services/ingest-gateway/src/main.ts >/dev/null
+gw_ready() { curl -fsS -o /dev/null --noproxy 127.0.0.1 http://127.0.0.1:18481/readyz; }
+wait_for "the gateway" 60 gw_ready
+echo "clickhouse replicas: load balancer, broker, gateway and analytics sink up; CLICKHOUSE_URL is https://clickhouse.$Z:8443"
+
+# A van reporting every 100 ms through the gateway: 15 s before the kill, and on
+# through it. Each fix the gateway accepts (202) is noted.
+base=$(date -u +%s)
+accepted=$work/accepted
+sent=0
+: > "$accepted"
+send() {
+  local ts code
+  ts=$(date -u -d "@$((base + $1))" +%Y-%m-%dT%H:%M:%SZ)
+  code=$(curl -s -o /dev/null -w '%{http_code}' --noproxy 127.0.0.1 -m 5 -X POST http://127.0.0.1:18481/v1/telemetry \
+    -H 'content-type: application/json' \
+    -d "{\"source\":\"failover-check\",\"external_id\":\"van-ch\",\"asset_type\":\"vehicle\",\"ts\":\"$ts\",\"lat\":47.37,\"lon\":8.54}" || true)
+  [ "$code" = 202 ] && echo "$ts" >> "$accepted"
+  return 0
+}
+held() { q "$1" "SELECT count() FROM majid.telemetry FINAL WHERE source = 'failover-check'" 2>/dev/null; }
+while [ $sent -lt 150 ]; do send $sent; sent=$((sent + 1)); sleep 0.1; done
+before=$(wc -l < "$accepted")
+caught_up() { [ "$(held 2)" = "$before" ]; }
+wait_for "the sink to store the first $before fixes" 30 caught_up
+echo "clickhouse replicas: $before fixes accepted and in ClickHouse through the load balancer"
+
+docker kill majid-chrep-1 >/dev/null
+killed=$(date +%s)
+# Keep sending until 30 s after the load balancer took replica 1 out.
+moved=""
+while :; do
+  send $sent; sent=$((sent + 1)); sleep 0.1
+  if [ -z "$moved" ] && grep -Eq "clickhouse-1 is (going )?DOWN" <<<"$(docker logs majid-chrep-lb 2>&1)"; then
+    moved=$(date +%s)
+    echo "clickhouse replicas: replica 1 killed; the load balancer took it out after $((moved - killed)) s"
+  fi
+  [ -n "$moved" ] && [ $(($(date +%s) - moved)) -ge 30 ] && break
+  [ $(($(date +%s) - killed)) -ge 120 ] && { echo "clickhouse replicas: the load balancer never took replica 1 out"; docker logs --tail 20 majid-chrep-lb; exit 1; }
+done
+total=$(wc -l < "$accepted")
+all_on() { [ "$(held "$1")" = "$total" ]; }
+if ! (for _ in $(seq 1 45); do all_on 2 && exit 0; sleep 2; done; exit 1); then
+  echo "clickhouse replicas: $(held 2) of $total accepted fixes on replica 2"
+  docker logs --tail 30 majid-chrep-sink 2>&1
+  exit 1
+fi
+echo "clickhouse replicas: all $total fixes the gateway accepted are on replica 2 ($((sent - total)) of $sent refused)"
+# A service starting now runs the migrations: they must not wait for replica 1.
+started=$(date +%s)
+timeout 60 docker run --rm --network "$NET" "${env_args[@]}" "$svc" packages/analytics/src/cli/migrate.ts >/dev/null 2>&1 ||
+  { echo "clickhouse replicas: the migrations did not finish with replica 1 down"; exit 1; }
+echo "clickhouse replicas: the migrations ran with replica 1 down in $(($(date +%s) - started)) s"
+docker start majid-chrep-1 >/dev/null
+if ! (for _ in $(seq 1 60); do all_on 1 && exit 0; sleep 2; done; exit 1); then
+  echo "clickhouse replicas: replica 1 has $(held 1) of $total fixes after coming back"
+  exit 1
+fi
+# The sink rides the failover out without crashing (a restart would hide a sink
+# that stops working until something restarts it).
+restarts=$(docker inspect -f '{{.RestartCount}}' majid-chrep-sink)
+[ "$restarts" = 0 ] || { echo "clickhouse replicas: the analytics sink restarted $restarts times during the failover"; docker logs --tail 30 majid-chrep-sink 2>&1; exit 1; }
+echo "clickhouse replicas: replica 1 came back with all $total fixes; the analytics sink never restarted"

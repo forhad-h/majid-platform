@@ -20,6 +20,15 @@ export class ClickHouseError extends Error {
   }
 }
 
+/**
+ * Worth waiting out: ClickHouse unreachable, timed out or failing on its side (a
+ * replica going away, Keeper briefly lost). A 4xx answer is the request's fault.
+ */
+export function isTransientClickHouseError(e: unknown): boolean {
+  if (e instanceof ClickHouseError) return e.status >= 500;
+  return true;
+}
+
 export interface QueryResult<T> {
   rows: T[];
   /** Server-side time, from the response's statistics. */
@@ -33,6 +42,7 @@ export function clickHouseFromEnv(env: NodeJS.ProcessEnv = process.env): ClickHo
     user: env.CLICKHOUSE_USER ?? "majid",
     password: env.CLICKHOUSE_PASSWORD ?? "majid",
     database: env.CLICKHOUSE_DB ?? "majid",
+    timeoutMs: env.CLICKHOUSE_TIMEOUT_MS ? Number(env.CLICKHOUSE_TIMEOUT_MS) : undefined,
   });
 }
 
@@ -75,8 +85,8 @@ export class ClickHouse {
   }
 
   /** Runs a statement that returns nothing (DDL, INSERT ... SELECT). */
-  async command(sql: string, params: Record<string, string | number> = {}): Promise<void> {
-    await this.send(this.url(params), sql);
+  async command(sql: string, params: Record<string, string | number> = {}, settings: Record<string, string | number> = {}): Promise<void> {
+    await this.send(this.url(params, settings), sql);
   }
 
   /** Inserts rows as JSONEachRow. Timestamps may be ISO strings. */

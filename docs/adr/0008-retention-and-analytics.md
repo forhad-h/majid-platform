@@ -102,3 +102,33 @@ days (`--older-than-days`, `ARCHIVE_AFTER_DAYS`) to object storage as Parquet.
   reads them back, checks that a second run writes nothing, and checks that a late
   fix sends its day out again.
 
+
+## Update, 2027-01-01: the sink through a replica failover
+
+`make terraform-clickhouse-services-check` (CI's `deploy` job) runs Terraform's
+ClickHouse replica pair in containers, with a load balancer like the AWS one in
+front (HTTPS `/ping` every 10 s, two failures out). The ingest gateway and the
+analytics sink run on top, and the sink reaches ClickHouse as in AWS
+(`https://clickhouse.<zone>:8443`). A van reports every 100 ms while replica 1 is
+killed. The check fails unless every accepted fix is on replica 2 and, once replica
+1 is back, on replica 1 too, and the sink never restarts. It found two faults, now
+fixed:
+
+- **The sink gave up on the batch.** A request already sent to the killed replica
+  hangs until it times out, because nothing tells the client the replica is gone.
+  The sink then failed the batch until its consumer stopped and the process
+  restarted. Now the sink waits out ClickHouse being unavailable inside the batch:
+  timeouts, network errors and 5xx answers, but not 4xx. Meanwhile it heartbeats
+  so it keeps its partitions, and it commits nothing until the batch is stored.
+  This reuses the writer's `retryTransient`, which gained `isTransient` and
+  `heartbeatEveryMs`. The sink's requests time out after 10 s
+  (`CLICKHOUSE_TIMEOUT_MS`).
+- **A restarted sink could not start.** On a Replicated database, each DDL
+  statement of the start-up migrations waited for every replica, including the
+  dead one. Replicated migrations now wait only for the replica they run on
+  (`distributed_ddl_task_timeout=0`), and a returning replica applies them from
+  the database's DDL log.
+
+In the local run the load balancer took replica 1 out after 30 s. All 590
+accepted fixes were on replica 2, the migrations ran at once with replica 1 down,
+replica 1 came back with every fix, and the sink did not restart.

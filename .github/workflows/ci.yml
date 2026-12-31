@@ -173,8 +173,6 @@ jobs:
           node-version-file: .nvmrc
           cache: npm
       - run: npm ci
-      - name: Terraform's ClickHouse replica pair in containers (Keeper over TLS, replication both ways, one replica down)
-        run: make terraform-clickhouse-check
       - name: Terraform's TimescaleDB failover in containers (Patroni and etcd over TLS, primary killed, standby promoted)
         run: make terraform-timescale-check
       - name: Build the services and map images
@@ -185,6 +183,10 @@ jobs:
         env:
           SERVICES_IMAGE: majid-services:ci
         run: make terraform-timescale-services-check
+      - name: Terraform's ClickHouse replica pair in containers (Keeper over TLS, replication both ways), then a replica killed with the analytics sink running (no accepted fix lost)
+        env:
+          SERVICES_IMAGE: majid-services:ci
+        run: make terraform-clickhouse-services-check
       - uses: helm/kind-action@v1
         with:
           cluster_name: majid

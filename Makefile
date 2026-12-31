@@ -54,6 +54,10 @@ analytics-migrate: ## Create the ClickHouse analytics tables and rollups (idempo
 terraform-clickhouse-check: ## Run the Terraform ClickHouse replica pair's settings in containers and check replication
 	deploy/terraform/aws/cloud-init/clickhouse-replicas-check.sh
 
+.PHONY: terraform-clickhouse-services-check
+terraform-clickhouse-services-check: ## The same replica pair with the analytics sink running through a replica failover (needs the services image: SERVICES_IMAGE, default majid-services:dev)
+	SERVICES_IMAGE=$${SERVICES_IMAGE:-majid-services:dev} deploy/terraform/aws/cloud-init/clickhouse-replicas-check.sh
+
 .PHONY: terraform-timescale-check
 terraform-timescale-check: ## Run the Terraform TimescaleDB failover settings (Patroni, etcd) in containers and fail the primary over
 	deploy/terraform/aws/cloud-init/timescale-failover-check.sh
