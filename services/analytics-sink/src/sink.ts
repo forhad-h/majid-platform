@@ -1,5 +1,6 @@
 import { DEFAULT_H3_RESOLUTION, decodeTelemetryMessage, Topics } from "@majid/contracts";
-import { newRows, toRow, type ClickHouse, type TelemetryRow } from "@majid/analytics";
+import { isTransientClickHouseError, newRows, toRow, type ClickHouse, type TelemetryRow } from "@majid/analytics";
+import { retryTransient } from "@majid/db";
 import { telemetryTopics, type Consumer, type Kafka } from "@majid/kafka";
 import { exitOnConsumerCrash } from "@majid/kafka";
 
@@ -12,6 +13,7 @@ export interface AnalyticsSinkOptions {
   fromBeginning?: boolean;
   h3Resolution?: number;
   partitionsConsumedConcurrently?: number;
+  log?: { warn(obj: object, msg?: string): void };
 }
 
 export interface SinkStats {
@@ -70,7 +72,19 @@ export class AnalyticsSink {
           batch.messages.map((m) => m.value),
           res,
         );
-        const { inserted, duplicates } = await this.store(rows);
+        // ClickHouse going away (a replica failing, the load balancer moving) is
+        // waited out here, keeping the partitions; offsets are committed only
+        // once the batch is stored.
+        const { inserted, duplicates } = await retryTransient(() => this.store(rows), {
+          heartbeat,
+          stillWanted: () => isRunning() && !isStale(),
+          isTransient: isTransientClickHouseError,
+          heartbeatEveryMs: 3_000,
+          onRetry: (e, attempt, waitMs) => {
+            if (attempt === 1 || attempt % 10 === 0)
+              this.opts.log?.warn({ err: (e as Error).message, attempt, waitMs, partition: batch.partition }, "ClickHouse unavailable; retrying the batch");
+          },
+        });
         resolveOffset(batch.lastOffset());
         await commitOffsetsIfNecessary();
         await heartbeat();

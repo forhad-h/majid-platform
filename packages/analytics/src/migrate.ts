@@ -31,7 +31,13 @@ export interface MigrateOptions {
   replicated?: boolean;
 }
 
-/** Applies every statement of every file, in order. Statements are idempotent. */
+/**
+ * Applies every statement of every file, in order. Statements are idempotent.
+ * Replicated, each statement waits only for the replica it runs on, not the others
+ * (`distributed_ddl_task_timeout=0`): a replica that is down applies it from the
+ * database's DDL log when it is back, and a service starting meanwhile isn't held
+ * up by it.
+ */
 export async function migrateClickHouse(
   ch: ClickHouse,
   dir = CLICKHOUSE_MIGRATIONS_DIR,
@@ -39,7 +45,7 @@ export async function migrateClickHouse(
 ): Promise<string[]> {
   const files = (await readdir(dir)).filter((f) => /^\d{4}_[a-z0-9_]+\.sql$/.test(f)).sort();
   for (const f of files) {
-    for (const stmt of splitStatements(await readFile(join(dir, f), "utf8"))) await ch.command(opts.replicated ? replicatedEngines(stmt) : stmt);
+    for (const stmt of splitStatements(await readFile(join(dir, f), "utf8"))) await (opts.replicated ? ch.command(replicatedEngines(stmt), {}, { distributed_ddl_task_timeout: 0 }) : ch.command(stmt));
   }
   return files;
 }
