@@ -9,19 +9,21 @@
  * on region a, nothing left in its buffer, and a vehicle state edit made in region
  * a before the outage and one made in region b during it in every region's
  * document, and a geofence and a device made in region a and changed in region b
- * during the outage, the same in every region. Schema ids are region a's in every
- * region's registry: the telemetry schema's, and a new schema registered in a
- * during the run reaches b and c with its id, and a gateway restarted in region c
- * while a (the leader registry) is down starts with c's copy. Writes
+ * during the outage, the same in every region. Schema ids are the same in every
+ * region's registry: the telemetry schema's, a new schema registered (at region a,
+ * first in the order) during the run reaches b and c with its id, a gateway
+ * restarted in region c while a is down starts with c's copy, and a schema new
+ * while a is down is registered in region b with an id from b's block, reaches c,
+ * and reaches a once it is back. Writes
  * .tmp/regions/report.json.
  *
  *   make regions-up && make regions-demo
  */
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { SchemaRegistryClient, TELEMETRY_SUBJECT } from "@majid/kafka";
+import { registerSchema, schemaRegistriesFromEnv, schemaRegistryFromEnv, TELEMETRY_SUBJECT } from "@majid/kafka";
 import { AgentDriver, Observer, RegionStack, converge, missingFixes, percentile, waitFor } from "./harness.ts";
-import { PORTS, REGIONS, SCHEMA_LEADER } from "./topology.ts";
+import { REGIONS, SCHEMA_LEADER, regionEnv, type Region } from "./topology.ts";
 
 const env = process.env;
 const STEADY_MS = Number(env.REGIONS_STEADY_MS ?? 15_000);
@@ -48,10 +50,19 @@ say("all three regions up (gateway and writer each)");
 const telemetryIds = await stack.schemaIds(TELEMETRY_SUBJECT);
 say(`telemetry schema ids: ${JSON.stringify(telemetryIds)}`);
 const newSubject = `regions-demo-${run}-value`;
-const newId = await new SchemaRegistryClient({ url: `http://localhost:${PORTS[SCHEMA_LEADER].schemaRegistry}` }).register(newSubject, {
-  schema: `syntax = "proto3"; package regions_demo; message Probe${run.replace(/[^a-z0-9]/gi, "")} { string note = 1; }`,
-  schemaType: "PROTOBUF",
-});
+/** Registers a schema as a service in `region` would: at the first region in the order that answers. */
+const registerFrom = (region: Region, subject: string, message: string) => {
+  const env = regionEnv(region);
+  return registerSchema(
+    schemaRegistryFromEnv(env),
+    subject,
+    { schema: `syntax = "proto3"; package regions_demo; message ${message} { string note = 1; }`, schemaType: "PROTOBUF" },
+    "BACKWARD",
+    schemaRegistriesFromEnv(env),
+  );
+};
+const probe = run.replace(/[^a-z0-9]/gi, "");
+const { id: newId } = await registerFrom("c", newSubject, `Probe${probe}`);
 const schemaCopyStart = Date.now();
 let newIds: Record<string, number | null> = {};
 const schemaCopied = await waitFor(
@@ -67,7 +78,7 @@ const schemaCopied = await waitFor(
   () => false,
 );
 const schemaCopyMs = Date.now() - schemaCopyStart;
-say(schemaCopied ? `a new schema registered in region a reached b and c with id ${newId} after ${schemaCopyMs} ms` : `the new schema did not reach every region: ${JSON.stringify(newIds)}`);
+say(schemaCopied ? `a new schema registered from region c went to region a and reached every region with id ${newId} after ${schemaCopyMs} ms` : `the new schema did not reach every region: ${JSON.stringify(newIds)}`);
 
 const observer = new Observer(["b", "c"], device.source);
 await observer.start();
@@ -106,6 +117,16 @@ const gatewayStartedWithoutLeader = await stack.waitGatewayReady("c").then(
   () => false,
 );
 say(gatewayStartedWithoutLeader ? `gateway c restarted with region a down, ready after ${Date.now() - restartAt} ms` : "gateway c did not start with region a down");
+// A brand-new schema while region a is down: region b (next in the order) takes over
+// registering, with an id from its own block, and c copies it.
+const takeoverSubject = `regions-demo-${run}-takeover-value`;
+const takeover = await registerFrom("c", takeoverSubject, `Takeover${probe}`).catch((e: Error) => ({ id: null, registeredIn: e.message }));
+let takeoverIds: Record<string, number | null> = {};
+const takeoverInC = await waitFor("the takeover schema in region c", async () => (takeoverIds = await stack.schemaIds(takeoverSubject)).c === takeover.id, 30_000, 500).then(
+  () => true,
+  () => false,
+);
+say(`with region a down, a new schema was registered in region ${takeover.registeredIn} with id ${takeover.id}${takeoverInC ? ", and c holds it" : ""}`);
 // Fixes a had accepted that b had not seen when a died: they waited on a's disk.
 const inB = observer.seenIn("b", killAt);
 const notYetCopied = acceptedByA.filter((id) => !inB.has(id)).length;
@@ -126,6 +147,11 @@ await sleep(OUTAGE_MS);
 const restoreAt = Date.now();
 await stack.restoreRegion("a");
 say(`region a restored in ${Date.now() - restoreAt} ms`);
+// Region a, back, copies what b registered while it was gone, with the same id.
+const takeoverInA = await waitFor("the takeover schema in region a", async () => (takeoverIds = await stack.schemaIds(takeoverSubject)).a === takeover.id, 60_000, 500).then(
+  () => true,
+  () => false,
+);
 await waitFor("agent back on region a", () => driver.firstAck(restoreAt, (a) => a.region === "a") !== undefined, 60_000, 100).catch(() => {});
 const backOnA = driver.firstAck(restoreAt, (a) => a.region === "a");
 await sleep(AFTER_MS);
@@ -185,6 +211,12 @@ const checks = [
   },
   { name: "new schema copied to every region with its id", ok: schemaCopied, detail: schemaCopied ? `id ${newId} after ${schemaCopyMs} ms` : JSON.stringify(newIds) },
   { name: "gateway starts with the leader registry down", ok: gatewayStartedWithoutLeader, detail: gatewayStartedWithoutLeader ? "region c" : "not ready" },
+  {
+    name: "region b takes over registering schemas with region a down",
+    ok: takeover.registeredIn === "b" && typeof takeover.id === "number" && takeover.id > 1_000_000 && takeover.id <= 2_000_000 && takeoverInC,
+    detail: `registered in ${takeover.registeredIn} with id ${takeover.id}; c ${takeoverInC ? "holds it" : "does not hold it"}`,
+  },
+  { name: "region a, restored, holds the schema b registered, with its id", ok: takeoverInA, detail: JSON.stringify(takeoverIds) },
   ...REGIONS.map((r) => ({
     name: `region ${r} has the renamed geofence and the revoked van`,
     ok: recordsOk(records[r]),
@@ -218,7 +250,14 @@ const report = {
   converged_ms: convergedMs,
   vehicle_state: { converged: stateConverged, ms: stateMs, by_region: stateByRegion },
   records: { geofence: fenceId, spare_van: spare, by_region: records },
-  schemas: { leader: SCHEMA_LEADER, telemetry_ids: telemetryIds, copied_subject: newSubject, copied_id: newId, copy_ms: schemaCopied ? schemaCopyMs : null },
+  schemas: {
+    order: REGIONS,
+    telemetry_ids: telemetryIds,
+    copied_subject: newSubject,
+    copied_id: newId,
+    copy_ms: schemaCopied ? schemaCopyMs : null,
+    takeover: { subject: takeoverSubject, registered_in: takeover.registeredIn, id: takeover.id, ids: takeoverIds },
+  },
   checks,
   pass: checks.every((c) => c.ok),
 };

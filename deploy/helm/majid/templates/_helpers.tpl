@@ -55,10 +55,10 @@ helm.sh/chart: {{ .Chart.Name }}-{{ .Chart.Version }}
 - name: MAJID_REGIONS
   value: {{ join "," $.Values.region.all | quote }}
 {{- end }}
-{{- with .Values.region.schemaRegistryLeader }}
-{{- if not $.Values.region.name }}{{ fail "region.schemaRegistryLeader needs region.name" }}{{ end }}
-- name: SCHEMA_REGISTRY_LEADER_URL
-  value: {{ . | quote }}
+{{- with .Values.region.schemaRegistries }}
+{{- if not $.Values.region.name }}{{ fail "region.schemaRegistries needs region.name" }}{{ end }}
+- name: SCHEMA_REGISTRIES
+  value: {{ $list := list }}{{ range . }}{{ $list = append $list (printf "%s=%s" .region .url) }}{{ end }}{{ join "," $list | quote }}
 {{- end }}
 {{- with .Values.otel.endpoint }}
 - name: OTEL_EXPORTER_OTLP_ENDPOINT

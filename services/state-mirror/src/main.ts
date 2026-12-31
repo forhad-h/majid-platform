@@ -9,7 +9,7 @@ import {
   remoteStateChangeTopics,
   remoteVehicleStateTopics,
   schemaRegistryFromEnv,
-  schemaRegistryLeaderFromEnv,
+  schemaRegistriesFromEnv,
 } from "@majid/kafka";
 import { flushLogs, serviceLogger } from "@majid/telemetry";
 import { StateMirror } from "./mirror.ts";
@@ -36,15 +36,14 @@ const mirror = new StateMirror({
 await mirror.start();
 log.info({ region: region?.region, topics }, "applying the other regions' vehicle state, geofences and devices");
 
-// Outside the leader region, this region's schema registry is kept a copy of the
-// leader's, ids included (ADR 0016).
-const leader = schemaRegistryLeaderFromEnv();
-const copier = leader
-  ? new SchemaCopier(leader, schemaRegistryFromEnv(), log, Number(process.env.SCHEMA_COPY_INTERVAL_MS ?? 10_000))
-  : undefined;
+// With several regions, this region's schema registry also holds every other
+// region's schemas, ids included (ADR 0016).
+const others = (schemaRegistriesFromEnv() ?? []).filter((r) => !r.local).map((r) => ({ region: r.region, client: r.client }));
+const copier =
+  others.length > 0 ? new SchemaCopier(others, schemaRegistryFromEnv(), log, Number(process.env.SCHEMA_COPY_INTERVAL_MS ?? 10_000)) : undefined;
 if (copier) {
   await copier.start();
-  log.info({ leader: leader!.url }, "copying the leader region's schema registry");
+  log.info({ from: others.map((o) => o.region) }, "copying the other regions' schema registries");
 }
 
 const timer = setInterval(() => log.info({ ...mirror.stats, schemas: copier?.stats }, "progress"), 15_000);
