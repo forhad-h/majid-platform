@@ -1,4 +1,6 @@
-# Values for the hashicorp/vault chart, rendered by vault.tf.
+# Values for the hashicorp/vault chart, rendered by vault.tf. With kms_key_id
+# empty (only scripts/vault-kind.sh, on kind) there is no KMS seal and the servers
+# are unsealed by hand.
 global:
   tlsDisable: false
 injector:
@@ -48,8 +50,10 @@ server:
           }
 %{ endfor ~}
         }
+%{ if kms_key_id != "" ~}
         seal "awskms" {
           region     = "${region}"
           kms_key_id = "${kms_key_id}"
         }
+%{ endif ~}
         service_registration "kubernetes" {}

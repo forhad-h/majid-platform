@@ -255,3 +255,28 @@ applied).
 - **Recovery time** is about the lock's 30 seconds plus up to 20 seconds for the load
   balancer's health checks. Writes in that window fail and are retried.
 
+## Update, 2026-12-30: Vault run for real on kind
+
+`make vault-kind` (also in CI's `deploy` job, after the kind demo and the Chaos
+Mesh experiments) runs the Vault setup above against a real Vault, on the kind
+cluster:
+
+- The hashicorp/vault chart at the version Terraform pins, with the values
+  Terraform renders (`vault-values.yaml.tftpl`): three Raft servers, TLS from a
+  throwaway CA standing in for the stores' CA, with the certificate names
+  `vault.tf` gives. There is no KMS on kind, so the template leaves the seal out
+  when `kms_key_id` is empty and the script initializes Vault with one key share
+  and unseals each server; the check is that all three join over TLS as voters.
+- `deploy/terraform/vault-config` applied with Terraform through a port-forward
+  (local state instead of S3), then the secrets written with `vault kv put`, as
+  the README says an operator does.
+- The release upgraded to `secrets.vault.enabled` with the prod overlay's
+  annotations (CA from `vault-ca`) and its egress rule to the `vault` namespace:
+  every pod becomes ready with its env file from the agent and no Kubernetes
+  Secret, and a fix still goes from the gateway to the query API.
+- Kubernetes sign-in as role `majid` works for the release's service account and
+  is refused for another namespace's, and the audit log records the sign-ins.
+
+Before this, the only check outside Kubernetes was a local Vault container: every
+resource applies there except the Kubernetes sign-in config, which needs Vault
+inside a cluster (it reads the pod's service account CA).

@@ -161,6 +161,10 @@ kind-up: ## Create the local kind cluster
 kind-demo: ## Build the images, helm install on kind, and send one fix from the gateway to the query API
 	scripts/kind-demo.sh
 
+.PHONY: vault-kind
+vault-kind: ## Vault on the kind cluster from make kind-demo: Terraform's values, vault-config applied, the release on Vault Agent
+	scripts/vault-kind.sh
+
 .PHONY: kind-down
 kind-down: ## Delete the local kind cluster
 	kind delete cluster --name majid
