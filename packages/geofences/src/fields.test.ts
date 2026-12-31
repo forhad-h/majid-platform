@@ -1,10 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { geofenceFields, withGeofenceFields } from "./store.ts";
+import type { GeoJsonPolygon } from "bayt-al-hikma/geo";
+import { geofenceFields, withGeofenceFields, type Geofence } from "./store.ts";
 
-const g = {
+const g: Pick<Geofence, "name" | "description" | "polygon" | "active" | "rules"> = {
   name: "Depot",
   description: null,
-  polygon: { type: "Polygon" as const, coordinates: [[[8, 47], [8.1, 47], [8.1, 47.1], [8, 47]]] },
+  polygon: { type: "Polygon", coordinates: [[[8, 47], [8.1, 47], [8.1, 47.1], [8, 47]]] } as GeoJsonPolygon,
   active: true,
   rules: { enter: true, exit: true },
 };
