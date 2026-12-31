@@ -96,8 +96,14 @@ for i in 0 1 2; do
   done
   [[ $(status "vault-$i") == unsealed* ]] || fail "vault-$i did not unseal (raft join over TLS?)"
 done
-peers=$(vault vault-0 operator raft list-peers -format=json | python3 -c 'import json,sys; print(sum(1 for s in json.load(sys.stdin)["data"]["config"]["servers"] if s["voter"]))')
-[[ $peers == 3 ]] || fail "the Raft cluster has $peers voters, not 3"
+# Joined servers start as non-voters; Raft autopilot promotes them once they have
+# been healthy for its stabilization time (10 s by default).
+voters() { vault vault-0 operator raft list-peers -format=json 2>/dev/null | python3 -c 'import json,sys; print(sum(1 for s in json.load(sys.stdin)["data"]["config"]["servers"] if s["voter"]))' 2>/dev/null || echo 0; }
+for _ in $(seq 1 45); do [[ $(voters) == 3 ]] && break; sleep 2; done
+if [[ $(voters) != 3 ]]; then
+  vault vault-0 operator raft list-peers >&2 || true
+  fail "the Raft cluster has $(voters) voters, not 3"
+fi
 ok "three Vault servers unsealed, one Raft cluster with three voters over TLS"
 
 # deploy/terraform/vault-config, applied for real through a port-forward with the
