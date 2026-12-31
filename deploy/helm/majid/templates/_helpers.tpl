@@ -103,6 +103,9 @@ args: [{{ .script | quote }}]
 {{- if .Values.secrets.vault.enabled }}
 vault.hashicorp.com/agent-inject: "true"
 vault.hashicorp.com/agent-init-first: "true"
+# The init container's leases (a database user) carry over to the sidecar, which
+# would otherwise fetch a new user at once and so restart every service it starts.
+vault.hashicorp.com/agent-cache-enable: "true"
 vault.hashicorp.com/role: {{ .Values.secrets.vault.role | quote }}
 vault.hashicorp.com/agent-inject-secret-env: {{ .Values.secrets.vault.path | quote }}
 vault.hashicorp.com/agent-inject-template-env: |

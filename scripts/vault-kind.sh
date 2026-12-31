@@ -202,19 +202,43 @@ issued=$(psql_majid "SELECT count(DISTINCT usename) FROM pg_stat_activity WHERE 
 own=$(psql_majid "SELECT count(*) FROM pg_stat_activity WHERE usename = 'majid' AND application_name = 'majid'")
 [[ ${own:-1} == 0 ]] || fail "$own service connections still sign in as majid"
 ok "database users: the services sign in as $issued users Vault issued, none as majid"
+# The sidecar carries on with the user the init container fetched: no service
+# restarted on its way up.
+restarted=$(kubectl -n "$NS" get pods -l "app.kubernetes.io/instance=$RELEASE" --field-selector=status.phase=Running -o json |
+  jq '[.items[] | select(.metadata.annotations["vault.hashicorp.com/agent-inject"] == "true") | .status.containerStatuses[].restartCount] | add // 0')
+[[ $restarted == 0 ]] || fail "services restarted $restarted times on their way up (the sidecar fetched a new database user)"
+ok "no service restarted on its way up: the sidecar kept the init container's database user"
 
 # A fix still goes through: the writer reads DATABASE_URL from Vault.
-kubectl -n "$NS" port-forward "svc/$RELEASE-ingest-gateway" 18080:8080 >/dev/null 2>&1 &
-pf1=$!
-kubectl -n "$NS" port-forward "svc/$RELEASE-query-api" 18090:8090 >/dev/null 2>&1 &
-pf2=$!
+# (A port-forward ends when its pod's container restarts, as each does when its
+# database user is rotated, so both are opened again when a request fails.)
+pf1="" pf2=""
+forward() {
+  kill $pf1 $pf2 2>/dev/null || true
+  kubectl -n "$NS" port-forward "svc/$RELEASE-ingest-gateway" 18080:8080 >/dev/null 2>&1 &
+  pf1=$!
+  kubectl -n "$NS" port-forward "svc/$RELEASE-query-api" 18090:8090 >/dev/null 2>&1 &
+  pf2=$!
+  sleep 3
+}
 trap 'kill $pf $pf1 $pf2 2>/dev/null || true' EXIT
-sleep 3
+forward
+send_fix() {
+  local body
+  body="{\"source\":\"vault-kind\",\"external_id\":\"$1\",\"asset_type\":\"vehicle\",\"ts\":\"$2\",\"lat\":47.37,\"lon\":8.54}"
+  for _ in 1 2 3 4 5; do
+    curl -fsS -X POST localhost:18080/v1/telemetry -H 'content-type: application/json' -d "$body" >/dev/null 2>&1 && return 0
+    sleep 2; forward
+  done
+  return 1
+}
 ts=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-curl -fsS -X POST localhost:18080/v1/telemetry -H 'content-type: application/json' \
-  -d "{\"source\":\"vault-kind\",\"external_id\":\"van-v\",\"asset_type\":\"vehicle\",\"ts\":\"$ts\",\"lat\":47.37,\"lon\":8.54}" >/dev/null ||
-  fail "gateway refused the fix"
-latest() { curl -fsS "localhost:18090/v1/assets/latest?bbox=8.5,47.3,8.6,47.4" 2>/dev/null || true; }
+send_fix van-v "$ts" || fail "gateway refused the fix"
+latest() {
+  curl -fsS "localhost:18090/v1/assets/latest?bbox=8.5,47.3,8.6,47.4" 2>/dev/null && return 0
+  forward
+  curl -fsS "localhost:18090/v1/assets/latest?bbox=8.5,47.3,8.6,47.4" 2>/dev/null || true
+}
 for _ in $(seq 1 30); do
   grep -q '"asset_key":"vault-kind:van-v"' <<<"$(latest)" && break
   sleep 2
@@ -257,9 +281,7 @@ gone() { [[ -z $(psql_majid "SELECT 1 FROM pg_roles WHERE rolname = '$first_user
 for _ in $(seq 1 60); do gone && break; sleep 5; done
 gone || fail "the writer's first database user still exists after its lease ended"
 ts=$(date -u -d "+1 second" +%Y-%m-%dT%H:%M:%SZ)
-curl -fsS -X POST localhost:18080/v1/telemetry -H 'content-type: application/json' \
-  -d "{\"source\":\"vault-kind\",\"external_id\":\"van-r\",\"asset_type\":\"vehicle\",\"ts\":\"$ts\",\"lat\":47.37,\"lon\":8.54}" >/dev/null ||
-  fail "gateway refused the fix after the rotation"
+send_fix van-r "$ts" || fail "gateway refused the fix after the rotation"
 for _ in $(seq 1 30); do grep -q '"asset_key":"vault-kind:van-r"' <<<"$(latest)" && break; sleep 2; done
 grep -q '"asset_key":"vault-kind:van-r"' <<<"$(latest)" || fail "a fix after the rotation never reached the query API"
 [[ -n $(psql_majid "SELECT 1 FROM pg_roles WHERE rolname = '$second_user'") ]] || fail "the writer's second database user does not exist"

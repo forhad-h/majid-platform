@@ -341,10 +341,13 @@ TimescaleDB user of its own from Vault's database secrets engine
   rewrites the file. The service sees a new `DATABASE_URL` and shuts down as on
   SIGTERM (consumers commit offsets only after their writes, so nothing is lost),
   and Kubernetes restarts the container, which signs in as the new user.
+  The agent's cache is on (`agent-cache-enable`), so the sidecar keeps the user the
+  init container fetched. Without it the sidecar fetched a second user at once, and
+  every service restarted once just after it started.
 - **Checked on kind** (`make vault-kind`, CI): the release's in-cluster TimescaleDB
   lets the `vault` namespace in (`networkPolicy.databaseFrom`), and vault-config is
   applied with 60-second leases and a 3-minute maximum. The services sign in as
   Vault-issued users and none as `majid`, and Vault's first password no longer works.
-  The writer moves to a new user and restarts once, its old user is dropped, and fixes
+  No service restarts on its way up. The writer moves to a new user and restarts once, its old user is dropped, and fixes
   still go in. On kind `majid` is a superuser, so `vault` is one too; in AWS it is not.
 
