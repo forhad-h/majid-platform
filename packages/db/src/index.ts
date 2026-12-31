@@ -1,4 +1,5 @@
 import pg from "pg";
+import { watchDatabaseCredentials } from "./credentials.ts";
 
 export { pg };
 export { isTransientDbError, retryTransient } from "./retry.ts";
@@ -32,6 +33,8 @@ export function createPool(connectionString = databaseUrlFromEnv(), max = 10): p
   pool.on("error", (err) => {
     process.stderr.write(`${JSON.stringify({ level: 40, time: Date.now(), msg: "idle database connection lost; the pool will open a new one", err: err.message })}\n`);
   });
+  // With Vault-issued database users, restart once the agent writes a new one.
+  if (connectionString === process.env.DATABASE_URL) watchDatabaseCredentials();
   return pool;
 }
 
@@ -39,3 +42,4 @@ export * from "./migrate.ts";
 export * from "./outbox.ts";
 export * from "./audit.ts";
 export * from "./replication.ts";
+export * from "./credentials.ts";

@@ -8,7 +8,11 @@
 #   - vault-config applies (kv-v2 mount, policy, Kubernetes sign-in, audit log);
 #   - the release's pods start with their secrets from Vault, no Kubernetes Secret,
 #     and a fix still goes from the gateway to the query API;
-#   - a pod of another namespace is refused, and the audit log shows the sign-ins.
+#   - a pod of another namespace is refused, and the audit log shows the sign-ins;
+#   - each pod signs in to TimescaleDB as a user Vault issued for it, Vault has
+#     rotated its own database password, and when the writer's user nears the end
+#     of its lease the agent fetches a new one, the writer restarts with it, the old
+#     user is dropped, and fixes still go in.
 #
 #   scripts/kind-demo.sh && scripts/vault-kind.sh
 #
@@ -120,31 +124,65 @@ terraform {
   backend "local" {}
 }
 TF
+# Vault issues database users (vault-config's database_address): it signs in to the
+# release's TimescaleDB as `vault`, made here as an operator makes it (cloud-init
+# does in AWS). On kind majid is a superuser, and only a superuser may hand out a
+# superuser's membership, so vault is one here too; in AWS it has CREATEROLE and
+# admin of majid only. Vault rotates its password at once.
+kubectl -n "$NS" exec "$RELEASE-timescaledb-0" -- psql -U majid -d majid -v ON_ERROR_STOP=1 -tAc \
+  "DO \$\$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'vault') THEN CREATE ROLE vault LOGIN SUPERUSER PASSWORD 'vault-kind'; END IF; END \$\$" >/dev/null ||
+  fail "could not create the vault database role"
+# Vault reaches the in-cluster TimescaleDB only if the release lets it in.
+helm upgrade "$RELEASE" deploy/helm/majid -n "$NS" --reuse-values -f - --wait --timeout 5m <<'YAML' >/dev/null || fail "letting Vault reach TimescaleDB"
+networkPolicy:
+  databaseFrom:
+    - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: vault } }
+YAML
+# Short leases, so a user's whole life (renewals, a new user, the old one dropped)
+# fits in the check: 60 s leases, 180 s at most.
+USER_TTL=60
+USER_MAX_TTL=180
 export VAULT_ADDR=https://127.0.0.1:18200 VAULT_CACERT=$pki/ca.crt VAULT_TOKEN
 (cd "$tf" && terraform init -input=false >/dev/null && terraform apply -input=false -auto-approve -no-color \
-  -var environment="$ENVIRONMENT" -var namespace="$NS" >"$WORK/apply.log" 2>&1) || { tail -30 "$WORK/apply.log" >&2; fail "terraform apply of vault-config"; }
+  -var environment="$ENVIRONMENT" -var namespace="$NS" \
+  -var "database_address=$RELEASE-timescaledb.$NS.svc:5432/majid?sslmode=disable" -var database_admin_password=vault-kind \
+  -var database_user_ttl=$USER_TTL -var database_user_max_ttl=$USER_MAX_TTL >"$WORK/apply.log" 2>&1) ||
+  { tail -30 "$WORK/apply.log" >&2; fail "terraform apply of vault-config"; }
 ok "vault-config applied: $(grep -o 'Apply complete.*' "$WORK/apply.log")"
+psql_majid() { kubectl -n "$NS" exec "$RELEASE-timescaledb-0" -- psql -U majid -d majid -tAc "$1"; }
+# The database container trusts its own local connections, so the old password is
+# tried over the network, from a pod of the release.
+kubectl -n "$NS" run vault-pw-probe --image="majid-services:$TAG" --image-pull-policy=IfNotPresent --restart=Never --rm -i --quiet \
+  --labels="app.kubernetes.io/instance=$RELEASE,app.kubernetes.io/name=vault-pw-probe" --command -- node -e "
+    const pg = require('pg');
+    const c = new pg.Client('postgres://vault:vault-kind@$RELEASE-timescaledb:5432/majid');
+    c.connect().then(() => process.exit(3), (e) => process.exit(/password authentication failed/.test(e.message) ? 0 : 4));" >/dev/null 2>&1 ||
+  fail "Vault's first database password still works (rotate-root did not run?)"
+ok "Vault signs in to TimescaleDB as vault and rotated that role's password, which now only Vault knows"
 
 # The injector must answer before the release's pods are made again, or they start
 # without an agent (its webhook fails open).
 kubectl -n vault rollout status deploy/vault-agent-injector --timeout=300s >/dev/null || fail "the agent injector did not become ready"
 
-# The operator writes the secrets (never Terraform): the in-cluster stores' values.
-vault vault-0 kv put "secret/majid/$ENVIRONMENT" \
-  DATABASE_URL="postgres://majid:majid@$RELEASE-timescaledb:5432/majid" CLICKHOUSE_PASSWORD=majid >/dev/null || fail "kv put"
+# The operator writes the other secrets (never Terraform): the in-cluster stores'.
+vault vault-0 kv put "secret/majid/$ENVIRONMENT" CLICKHOUSE_PASSWORD=majid >/dev/null || fail "kv put"
 
 # The release on Vault: the agent signs in with the pod's service account and writes
-# the env file; no Secret. The prod overlay's annotations (CA from vault-ca) and
-# egress rule to the vault namespace. The in-cluster broker's admin API needs a
-# Secret, so it is off here (production uses an external broker).
+# the env file, with a database user of the pod's own; no Secret. The prod overlay's
+# annotations (CA from vault-ca) and egress rule to the vault namespace. The
+# in-cluster broker's admin API needs a Secret, so it is off here (production uses
+# an external broker).
 helm upgrade "$RELEASE" deploy/helm/majid -n "$NS" \
   --set image.tag="$TAG" --set webImage.tag="$TAG" \
   --set web.oidc.issuer=https://sso.example.test/realms/majid \
   --set secrets.vault.enabled=true --set secrets.vault.path="secret/data/majid/$ENVIRONMENT" \
+  --set secrets.vault.database.role=majid --set secrets.vault.database.address="$RELEASE-timescaledb:5432/majid" \
   --set-string 'secrets.vault.annotations.vault\.hashicorp\.com/tls-secret=vault-ca' \
   --set-string 'secrets.vault.annotations.vault\.hashicorp\.com/ca-cert=/vault/tls/ca.crt' \
   -f - --wait --wait-for-jobs --timeout 10m <<'YAML' >/dev/null || fail "the release did not become ready on Vault"
 networkPolicy:
+  databaseFrom:
+    - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: vault } }
   egress:
     to:
       - to: [{ namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: vault } } }]
@@ -156,9 +194,14 @@ secrets=$(kubectl -n "$NS" get secret -l "app.kubernetes.io/instance=$RELEASE" -
 gw=$(kubectl -n "$NS" get pod -l "app.kubernetes.io/instance=$RELEASE,app.kubernetes.io/name=ingest-gateway" \
   --sort-by=.metadata.creationTimestamp -o jsonpath='{.items[-1:].metadata.name}')
 grep -qw vault-agent-init <<<"$(kubectl -n "$NS" get pod "$gw" -o jsonpath='{.spec.initContainers[*].name}')" || fail "no Vault Agent in the gateway pod"
-kubectl -n "$NS" exec "$gw" -c ingest-gateway -- sh -c 'grep -q "^export DATABASE_URL=\"postgres://" /vault/secrets/env' ||
-  fail "the gateway's /vault/secrets/env has no DATABASE_URL"
+kubectl -n "$NS" exec "$gw" -c ingest-gateway -- sh -c 'grep -q "^export DATABASE_URL=\"postgres://v-kubernet" /vault/secrets/env' ||
+  fail "the gateway's /vault/secrets/env has no Vault-issued DATABASE_URL"
 ok "release on Vault: every pod ready with its secrets from the agent, no Kubernetes Secret"
+issued=$(psql_majid "SELECT count(DISTINCT usename) FROM pg_stat_activity WHERE usename LIKE 'v-kubernet%'")
+[[ ${issued:-0} -ge 2 ]] || fail "the services don't sign in with Vault-issued users ($issued seen)"
+own=$(psql_majid "SELECT count(*) FROM pg_stat_activity WHERE usename = 'majid' AND application_name = 'majid'")
+[[ ${own:-1} == 0 ]] || fail "$own service connections still sign in as majid"
+ok "database users: the services sign in as $issued users Vault issued, none as majid"
 
 # A fix still goes through: the writer reads DATABASE_URL from Vault.
 kubectl -n "$NS" port-forward "svc/$RELEASE-ingest-gateway" 18080:8080 >/dev/null 2>&1 &
@@ -189,6 +232,35 @@ insider_token=$(kubectl -n "$NS" create token default)
 VAULT_TOKEN='' vault vault-0 write -format=json auth/kubernetes/login role=majid jwt="$insider_token" >/dev/null || fail "the release's service account could not sign in"
 kubectl delete namespace vault-outsider --wait=false >/dev/null
 ok "role majid: the release's service account signs in, another namespace's is refused"
+
+# Rotation: before a user's lease reaches its maximum, the writer's agent fetches a
+# new user and rewrites the env file; the writer sees it and restarts with it, and
+# the old user is dropped when its lease ends. Fixes keep going in.
+writer=$(kubectl -n "$NS" get pod -l "app.kubernetes.io/instance=$RELEASE,app.kubernetes.io/name=telemetry-writer" \
+  --sort-by=.metadata.creationTimestamp -o jsonpath='{.items[-1:].metadata.name}')
+env_user() { kubectl -n "$NS" exec "$writer" -c telemetry-writer -- sh -c 'sed -n "s#^export DATABASE_URL=\"postgres://\([^:]*\):.*#\1#p" /vault/secrets/env' 2>/dev/null; }
+restarts() { kubectl -n "$NS" get pod "$writer" -o jsonpath='{.status.containerStatuses[?(@.name=="telemetry-writer")].restartCount}'; }
+first_user=$(env_user)
+first_restarts=$(restarts)
+[[ $first_user == v-kubernet* ]] || fail "the writer's env file has no Vault-issued user ($first_user)"
+rotated() { [[ $(env_user) != "$first_user" && $(restarts) -gt $first_restarts && $(psql_majid "SELECT count(*) FROM pg_stat_activity WHERE usename = '$(env_user)'") -gt 0 ]]; }
+waited=0
+until rotated; do
+  sleep 5; waited=$((waited + 5))
+  [[ $waited -le $((USER_MAX_TTL + 120)) ]] || { kubectl -n "$NS" logs "$writer" -c telemetry-writer --tail=20 >&2 || true; fail "the writer never moved to a new database user"; }
+done
+second_user=$(env_user)
+ok "rotation: $waited s in, the writer's agent fetched a new user and the writer restarted with it ($(restarts) restart)"
+gone() { [[ -z $(psql_majid "SELECT 1 FROM pg_roles WHERE rolname = '$first_user'") ]]; }
+for _ in $(seq 1 60); do gone && break; sleep 5; done
+gone || fail "the writer's first database user still exists after its lease ended"
+ts=$(date -u -d "+1 second" +%Y-%m-%dT%H:%M:%SZ)
+curl -fsS -X POST localhost:18080/v1/telemetry -H 'content-type: application/json' \
+  -d "{\"source\":\"vault-kind\",\"external_id\":\"van-r\",\"asset_type\":\"vehicle\",\"ts\":\"$ts\",\"lat\":47.37,\"lon\":8.54}" >/dev/null ||
+  fail "gateway refused the fix after the rotation"
+for _ in $(seq 1 30); do grep -q '"asset_key":"vault-kind:van-r"' <<<"$(latest)" && break; sleep 2; done
+grep -q '"asset_key":"vault-kind:van-r"' <<<"$(latest)" || fail "a fix after the rotation never reached the query API"
+ok "rotation: the first user was dropped when its lease ended, and a fix went through as the second ($second_user)"
 
 logins=$(kubectl -n vault exec vault-0 -- sh -c 'grep -c "\"path\":\"auth/kubernetes/login\"" /vault/audit/vault_audit.log' || true)
 [[ ${logins:-0} -gt 0 ]] || fail "the audit log has no Kubernetes sign-ins"

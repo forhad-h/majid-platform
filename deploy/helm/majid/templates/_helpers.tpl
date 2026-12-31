@@ -49,6 +49,10 @@ helm.sh/chart: {{ .Chart.Name }}-{{ .Chart.Version }}
 - name: NODE_EXTRA_CA_CERTS
   value: /etc/majid/store-ca/ca.crt
 {{- end }}
+{{- if .Values.secrets.vault.enabled }}
+- name: MAJID_SECRETS_FILE
+  value: /vault/secrets/env
+{{- end }}
 {{- with .Values.region.name }}
 - name: MAJID_REGION
   value: {{ . | quote }}
@@ -102,8 +106,15 @@ vault.hashicorp.com/agent-init-first: "true"
 vault.hashicorp.com/role: {{ .Values.secrets.vault.role | quote }}
 vault.hashicorp.com/agent-inject-secret-env: {{ .Values.secrets.vault.path | quote }}
 vault.hashicorp.com/agent-inject-template-env: |
+  {{- with .Values.secrets.vault.database }}{{ if .role }}
+  {{`{{ with secret "`}}{{ .mount }}/creds/{{ .role }}{{`" -}}`}}
+  export DATABASE_URL="postgres://{{`{{ .Data.username }}:{{ .Data.password }}`}}@{{ required "secrets.vault.database.address" .address }}"
+  {{`{{ end -}}`}}
+  {{- end }}{{ end }}
   {{`{{- with secret "`}}{{ .Values.secrets.vault.path }}{{`" -}}`}}
+  {{- if not .Values.secrets.vault.database.role }}
   export DATABASE_URL="{{`{{ .Data.data.DATABASE_URL }}`}}"
+  {{- end }}
   export CLICKHOUSE_PASSWORD="{{`{{ .Data.data.CLICKHOUSE_PASSWORD }}`}}"
   {{`{{- if .Data.data.MQTT_SERVICE_USERS }}`}}
   export MQTT_SERVICE_USERS="{{`{{ .Data.data.MQTT_SERVICE_USERS }}`}}"

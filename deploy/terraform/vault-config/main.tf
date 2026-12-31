@@ -6,7 +6,12 @@
 #   - a read-only policy for that path;
 #   - Kubernetes sign-in: pods of the release's namespace get that policy, which
 #     is what the chart's Vault Agent annotations ask for (role majid);
-#   - an audit log on Vault's audit volume.
+#   - an audit log on Vault's audit volume;
+#   - with database_address set, database users: each pod gets its own TimescaleDB
+#     user from database/creds/majid, a member of the majid role that acts as it
+#     (so what it creates belongs to majid), dropped when its lease ends. Vault
+#     signs in as the `vault` role and rotates that role's password at once, so
+#     the one given here (and kept in Terraform's state) stops working.
 # Written and validated, not applied.
 
 terraform {
@@ -38,6 +43,10 @@ resource "vault_policy" "majid" {
     path "${vault_mount.secret.path}/data/majid/${var.environment}" {
       capabilities = ["read"]
     }
+    # Their own database users, when Vault issues them (database_address set).
+    path "database/creds/majid" {
+      capabilities = ["read"]
+    }
   POLICY
 }
 
@@ -67,4 +76,57 @@ resource "vault_audit" "file" {
   options = {
     file_path = "/vault/audit/vault_audit.log"
   }
+}
+
+# Database users (ADR 0014, update of 2026-12-31). Each pod's Vault Agent asks for
+# one, renews its lease, and before the user expires fetches a new one; the
+# service restarts to use it (MAJID_SECRETS_FILE in the chart).
+resource "vault_mount" "database" {
+  count       = var.database_address == "" ? 0 : 1
+  path        = "database"
+  type        = "database"
+  description = "Ibn Majid database users"
+}
+
+resource "vault_database_secret_backend_connection" "timescale" {
+  count         = var.database_address == "" ? 0 : 1
+  backend       = vault_mount.database[0].path
+  name          = "timescale"
+  allowed_roles = ["majid"]
+
+  postgresql {
+    connection_url = "postgresql://{{username}}:{{password}}@${var.database_address}"
+    username       = var.database_admin_username
+    password       = var.database_admin_password
+  }
+}
+
+resource "vault_database_secret_backend_role" "majid" {
+  count   = var.database_address == "" ? 0 : 1
+  backend = vault_mount.database[0].path
+  name    = "majid"
+  db_name = vault_database_secret_backend_connection.timescale[0].name
+  # A member of majid that acts as majid: tables a migration creates belong to
+  # majid, not to a user that is dropped later.
+  creation_statements = [
+    "CREATE ROLE \"{{name}}\" WITH LOGIN PASSWORD '{{password}}' VALID UNTIL '{{expiration}}' IN ROLE majid;",
+    "ALTER ROLE \"{{name}}\" SET role TO majid;",
+  ]
+  revocation_statements = [
+    "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = '{{name}}';",
+    "DROP ROLE IF EXISTS \"{{name}}\";",
+  ]
+  default_ttl = var.database_user_ttl
+  max_ttl     = var.database_user_max_ttl
+}
+
+# Vault takes over its own sign-in password: once rotated, only Vault knows it.
+resource "vault_generic_endpoint" "rotate_root" {
+  count                = var.database_address == "" ? 0 : 1
+  path                 = "${vault_mount.database[0].path}/rotate-root/${vault_database_secret_backend_connection.timescale[0].name}"
+  data_json            = "{}"
+  disable_read         = true
+  disable_delete       = true
+  ignore_absent_fields = true
+  depends_on           = [vault_database_secret_backend_role.majid]
 }
