@@ -115,11 +115,17 @@ CI); the chart takes the same settings for real clusters.
   copies every other region's subjects, versions, ids and compatibility levels
   every 10 seconds, so a schema b registered reaches a once it is back. A producer
   whose schema this region already holds keeps that id while an earlier region is
-  down. The one case left is two regions cut off from each other that both
-  register a new version of the same subject: both keep their own, and the
-  mirror reports the conflict instead of overwriting. The three-region demo checks
+  down. Two regions cut off from each other that both register a new version
+  of the same subject are settled since 2027-01-01 (`settle` in
+  `bayt-al-hikma/schema-registry` 0.24.0). Each state mirror rewrites its copy to
+  one history: the shared versions, then each region's additions in the regions'
+  order. Every schema keeps its id, so records already written decode the same
+  everywhere, and "latest" and compatibility checks agree again. Moved schemas
+  are held under a parking subject while versions move, so their ids keep
+  resolving. The three-region demo checks
   it: one telemetry id everywhere, a schema registered from region c going to a
-  and reaching every region (about 2 s), a gateway restarted in c while a is down,
+  and reaching every region (about 2 s), versions registered apart in b and c
+  settling everywhere (about 2 s), a gateway restarted in c while a is down,
   and a schema new while a is down registered in b (id 1000001), held by c at
   once and by a after it returns.
 - Geofences and devices registered in one region reach the others, so a device no

@@ -20,7 +20,7 @@ describe("registerTelemetrySchema", () => {
 
   it("registers at the first region in the order and copies its id here", async () => {
     const { regs, list, local } = regions("b");
-    await regs.b.client.register("local-only-value", { schema: "y" }); // b's own next id would be 2
+    await regs.b.client.importVersion("local-only-value", { schema: "y", id: 1_000_001, version: 1 }); // from b's own block
     expect(await registerTelemetrySchema(local.client, list)).toBe(1);
     expect(local.subjects.get(TELEMETRY_SUBJECT)).toEqual([{ id: 1, version: 1, schema: TELEMETRY_PROTO, schemaType: "PROTOBUF" }]);
     expect(regs.a.config.get(TELEMETRY_SUBJECT)).toBe("BACKWARD");
