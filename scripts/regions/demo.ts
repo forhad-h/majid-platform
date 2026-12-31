@@ -21,7 +21,7 @@
  */
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { registerSchema, schemaRegistriesFromEnv, schemaRegistryFromEnv, TELEMETRY_SUBJECT } from "@majid/kafka";
+import { idBlock, registerInBlock, registerSchema, schemaRegistriesFromEnv, schemaRegistryFromEnv, TELEMETRY_SUBJECT } from "@majid/kafka";
 import { AgentDriver, Observer, RegionStack, converge, missingFixes, percentile, waitFor } from "./harness.ts";
 import { REGIONS, SCHEMA_LEADER, regionEnv, type Region } from "./topology.ts";
 
@@ -152,6 +152,49 @@ const takeoverInA = await waitFor("the takeover schema in region a", async () =>
   () => true,
   () => false,
 );
+
+// Split brain: regions b and c, cut off from each other, each register a version 2
+// of one subject (each with an id from its own block, as registerSchema would).
+// Every region's state mirror settles it: the same history everywhere, b's
+// version before c's, every schema keeping its id.
+const splitSubject = `regions-demo-${run}-split-value`;
+const splitSchema = (field: string) => ({
+  schema: `syntax = "proto3"; package regions_demo; message Split${probe} { string note = 1; ${field} }`,
+  schemaType: "PROTOBUF" as const,
+});
+const registryOf = (r: Region) => schemaRegistryFromEnv(regionEnv(r));
+const historyIn = async (r: Region): Promise<number[]> => {
+  const client = registryOf(r);
+  const versions = (await client.listVersions(splitSubject)).sort((x, y) => x - y);
+  return Promise.all(versions.map(async (v) => (await client.getVersion(splitSubject, v)).id));
+};
+const { id: splitFirst } = await registerSchema(registryOf("a"), splitSubject, splitSchema(""), "NONE", schemaRegistriesFromEnv(regionEnv("a")));
+await waitFor("the split subject's version 1 in every region", async () => (await Promise.all(REGIONS.map(historyIn))).every((h) => h.length === 1), 30_000, 500);
+const [fromB, fromC] = await Promise.all([
+  registerInBlock(registryOf("b"), splitSubject, splitSchema("string from_b = 2;"), idBlock(REGIONS.indexOf("b"))),
+  registerInBlock(registryOf("c"), splitSubject, splitSchema("string from_c = 3;"), idBlock(REGIONS.indexOf("c"))),
+]);
+const splitStart = Date.now();
+const settledHistory = [splitFirst, fromB, fromC];
+let splitHistories: Record<string, number[]> = {};
+const splitSettled = await waitFor(
+  "one history of the split subject in every region",
+  async () => {
+    splitHistories = Object.fromEntries(await Promise.all(REGIONS.map(async (r) => [r, await historyIn(r)] as const)));
+    return REGIONS.every((r) => JSON.stringify(splitHistories[r]) === JSON.stringify(settledHistory));
+  },
+  60_000,
+  500,
+).then(
+  () => true,
+  () => false,
+);
+const splitMs = Date.now() - splitStart;
+say(
+  splitSettled
+    ? `b and c each registered a version 2 of one subject apart (ids ${fromB} and ${fromC}); every region settled on ${JSON.stringify(settledHistory)} after ${splitMs} ms`
+    : `the split subject did not settle: ${JSON.stringify(splitHistories)}`,
+);
 await waitFor("agent back on region a", () => driver.firstAck(restoreAt, (a) => a.region === "a") !== undefined, 60_000, 100).catch(() => {});
 const backOnA = driver.firstAck(restoreAt, (a) => a.region === "a");
 await sleep(AFTER_MS);
@@ -217,6 +260,11 @@ const checks = [
     detail: `registered in ${takeover.registeredIn} with id ${takeover.id}; c ${takeoverInC ? "holds it" : "does not hold it"}`,
   },
   { name: "region a, restored, holds the schema b registered, with its id", ok: takeoverInA, detail: JSON.stringify(takeoverIds) },
+  {
+    name: "versions registered apart in b and c settle to one history everywhere",
+    ok: splitSettled,
+    detail: splitSettled ? `${JSON.stringify(settledHistory)} after ${splitMs} ms` : JSON.stringify(splitHistories),
+  },
   ...REGIONS.map((r) => ({
     name: `region ${r} has the renamed geofence and the revoked van`,
     ok: recordsOk(records[r]),
@@ -257,6 +305,7 @@ const report = {
     copied_id: newId,
     copy_ms: schemaCopied ? schemaCopyMs : null,
     takeover: { subject: takeoverSubject, registered_in: takeover.registeredIn, id: takeover.id, ids: takeoverIds },
+    split: { subject: splitSubject, registered: { b: fromB, c: fromC }, histories: splitHistories, settled_ms: splitSettled ? splitMs : null },
   },
   checks,
   pass: checks.every((c) => c.ok),

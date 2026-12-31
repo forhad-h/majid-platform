@@ -35,18 +35,29 @@ describe("SchemaCopier", () => {
     expect(copier.stats.copied).toBe(2);
   });
 
-  it("reports a version this region holds differently once, and leaves it alone", async () => {
-    const leader = fakeRegistry("http://leader");
-    const local = fakeRegistry("http://local");
-    await leader.client.register("unrelated-value", { schema: "u" });
-    await leader.client.register("s-value", { schema: "leader" }); // id 2
-    await local.client.register("s-value", { schema: "local" }); // id 1 here
+  it("settles a subject two regions registered apart: one history, every schema keeping its id", async () => {
+    const a = fakeRegistry("http://a");
+    const b = fakeRegistry("http://b");
+    for (const r of [a, b]) await r.client.importVersion("s-value", { schema: "v1", id: 1, version: 1 });
+    // Cut off from each other, each registered a version 2 from its own id block.
+    await a.client.importVersion("s-value", { schema: "from a", id: 2, version: 2 });
+    await b.client.importVersion("s-value", { schema: "from b", id: 1_000_001, version: 2 });
     const log = quiet();
-    const copier = new SchemaCopier([{ region: "a", client: leader.client }], local.client, log, 60_000);
-    await copier.runOnce();
-    await copier.runOnce();
-    expect(copier.stats.conflicts).toBe(1);
+    const intoB = new SchemaCopier([{ region: "a", client: a.client }], b.client, log, 60_000);
+    await intoB.runOnce();
+    // b now holds a's version 2 and then its own; a only has to copy b's on.
+    const intoA = new SchemaCopier([{ region: "b", client: b.client }], a.client, quiet(), 60_000);
+    await intoA.runOnce();
+    for (const r of [a, b])
+      expect(r.history("s-value")).toEqual([
+        [1, 1],
+        [2, 2],
+        [3, 1_000_001],
+      ]);
     expect(log.lines.filter((l) => l.level === "warn")).toHaveLength(1);
-    expect(local.subjects.get("s-value")!.map((v) => v.schema)).toEqual(["local"]);
+    expect(intoB.stats).toMatchObject({ settled: 1, conflicts: 0 });
+    expect(intoA.stats).toMatchObject({ settled: 0, copied: 1, conflicts: 0 });
+    await intoB.runOnce();
+    expect(intoB.stats.settled).toBe(1);
   });
 });
