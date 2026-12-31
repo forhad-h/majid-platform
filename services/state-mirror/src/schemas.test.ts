@@ -17,7 +17,7 @@ describe("SchemaCopier", () => {
     const local = fakeRegistry("http://local");
     await leader.client.register("telemetry.raw-value", { schema: "v2", schemaType: "PROTOBUF" });
     const log = quiet();
-    const copier = new SchemaCopier(leader.client, local.client, log, 60_000);
+    const copier = new SchemaCopier([{ region: "a", client: leader.client }], local.client, log, 60_000);
 
     await copier.runOnce();
     expect(local.subjects.get("telemetry.raw-value")?.[0]?.id).toBe(1);
@@ -42,7 +42,7 @@ describe("SchemaCopier", () => {
     await leader.client.register("s-value", { schema: "leader" }); // id 2
     await local.client.register("s-value", { schema: "local" }); // id 1 here
     const log = quiet();
-    const copier = new SchemaCopier(leader.client, local.client, log, 60_000);
+    const copier = new SchemaCopier([{ region: "a", client: leader.client }], local.client, log, 60_000);
     await copier.runOnce();
     await copier.runOnce();
     expect(copier.stats.conflicts).toBe(1);

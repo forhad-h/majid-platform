@@ -7,8 +7,12 @@
 region:
   name: us
   all: [eu, us, ap]
-  # eu's registry gives out schema ids; us and ap copy it (eu's release leaves this empty).
-  schemaRegistryLeader: https://schema-registry.majid-eu.internal.example:8081
+  # Schemas are registered at eu's registry while it answers, then us's, then ap's,
+  # each with ids from its own block; every region copies the others'.
+  schemaRegistries:
+    - { region: eu, url: https://schema-registry.majid-eu.internal.example:8081 }
+    - { region: us, url: https://schema-registry.majid-us.internal.example:8081 }
+    - { region: ap, url: https://schema-registry.majid-ap.internal.example:8081 }
   mirror:
     enabled: true
     properties: |

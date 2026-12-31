@@ -104,20 +104,24 @@ CI); the chart takes the same settings for real clusters.
   drops a fix ClickHouse already holds before inserting, so the rollups count it once
   too (see ADR 0008's update).
 - Schema ids mean the same schema in every region (since 2026-12-30). Each region
-  still runs its own registry, but one region's (the leader: region a locally,
-  `region.schemaRegistryLeader` in Helm) gives out the ids. Producers in the other
-  regions register there and copy the result into their own registry with the
-  leader's id; the state mirror copies every subject, version, id and
-  compatibility level from the leader every 10 seconds (`copySchemas` in
-  `bayt-al-hikma/schema-registry` 0.21.0). While the leader is down, a producer
-  takes the id from its region's copy, and a new schema can't be registered until
-  the leader returns, so no region hands out an id the others don't know. A
-  version a region already holds differently from the leader is reported and left
-  alone, never overwritten. The three-region demo checks it: the telemetry schema
-  has one id everywhere, a schema registered in region a reaches b and c with its
-  id (about 1.5 seconds), and a gateway restarted in region c while region a is
-  down starts with c's copy. Choosing another leader when the leader region is lost
-  for good is a manual change of `region.schemaRegistryLeader`.
+  runs its own registry, and the regions agree on an order (region a first locally,
+  `region.schemaRegistries` in Helm). Since 2026-12-31 a new schema is registered
+  at the first registry in the order that answers, so when region a is gone, even
+  for good, region b takes over by itself. No vote is needed, because ids can't
+  collide: each region registers only with ids from its own block (a: 1 to
+  1,000,000, b: from 1,000,001, ...; `registerInBlock` in
+  `bayt-al-hikma/schema-registry` 0.23.0), never with the registry's own next id,
+  which would follow ids copied in from other blocks. Each region's state mirror
+  copies every other region's subjects, versions, ids and compatibility levels
+  every 10 seconds, so a schema b registered reaches a once it is back. A producer
+  whose schema this region already holds keeps that id while an earlier region is
+  down. The one case left is two regions cut off from each other that both
+  register a new version of the same subject: both keep their own, and the
+  mirror reports the conflict instead of overwriting. The three-region demo checks
+  it: one telemetry id everywhere, a schema registered from region c going to a
+  and reaching every region (about 2 s), a gateway restarted in c while a is down,
+  and a schema new while a is down registered in b (id 1000001), held by c at
+  once and by a after it returns.
 - Geofences and devices registered in one region reach the others, so a device no
   longer has to be registered in every region it may fail over to. Since
   2026-12-31 geofences merge field by field: each geofence keeps the version of the

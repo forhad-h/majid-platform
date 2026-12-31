@@ -16,7 +16,7 @@ import {
   ensureTopics,
   registerTelemetrySchema,
   schemaRegistryFromEnv,
-  schemaRegistryLeaderFromEnv,
+  schemaRegistriesFromEnv,
   telemetryTopics,
   topicLayout,
   type Consumer,
@@ -120,8 +120,8 @@ export class RegionStack {
       await migrate(this.db(r));
       const kafka = createKafka(`regions-setup-${r}`, { brokers: [env.KAFKA_BROKERS!] });
       await ensureTopics(kafka, topicLayout(env));
-      // Region a first: b and c register at a's registry and copy its ids.
-      await registerTelemetrySchema(schemaRegistryFromEnv(env), schemaRegistryLeaderFromEnv(env));
+      // Region a first: b and c register at a's registry (the first in the order) and copy its ids.
+      await registerTelemetrySchema(schemaRegistryFromEnv(env), schemaRegistriesFromEnv(env));
       this.log(`region ${r}: database, topics (${telemetryTopics(env).join(", ")}) and schema ready`);
     }
   }
