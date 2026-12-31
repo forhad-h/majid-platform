@@ -122,6 +122,22 @@ describe("RuleEngine state across a restart", () => {
     expect(new RuleEngine(set(), { fromMps: 10, toMps: 1, withinS: 30 }).evaluate(fix(47.6, 8.55, { speed_mps: 0 }))).toEqual([]);
   });
 
+  it("rewinds a batch that could not be finished, so evaluating it again raises its alerts again", () => {
+    const engine = new RuleEngine(set(), null);
+    engine.evaluate(fix(47.3, 8.55)); // outside
+    const keys = ["opensky:4b1815", "opensky:new"];
+    const before = engine.snapshot(keys);
+    const enter = fix(47.44, 8.55);
+    const newcomer = fix(47.44, 8.55, { external_id: "new" });
+    expect(engine.evaluate(enter).map((a) => a.kind)).toEqual(["geofence_enter"]);
+    engine.evaluate(newcomer);
+    // Storing the alert failed: without the rewind the retry would raise nothing.
+    engine.rewind(keys, before);
+    expect(engine.evaluate(enter).map((a) => a.alert_id)).toEqual([`geofence_enter:opensky:4b1815:airport:${Date.parse(enter.ts)}`]);
+    expect(engine.evaluate(newcomer)).toEqual([]); // forgotten, so a first fix again
+    expect(engine.trackedAssets).toBe(2);
+  });
+
   it("keeps newer state it already holds and drops geofences that are gone", () => {
     const engine = new RuleEngine(set(), null);
     engine.evaluate(fix(47.3, 8.55));

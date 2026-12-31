@@ -1,3 +1,4 @@
+import { retryTransient } from "@majid/db";
 import { assetKey, decodeTelemetryMessage, Topics, type TelemetryEvent } from "@majid/contracts";
 import type { AlertEvent } from "@majid/geofences";
 import type { Consumer, Kafka, Producer } from "@majid/kafka";
@@ -132,27 +133,47 @@ export class AlertEngine {
       eachBatchAutoResolve: false,
       eachBatch: async ({ batch, resolveOffset, heartbeat, commitOffsetsIfNecessary, isRunning, isStale }) => {
         if (!isRunning() || isStale() || batch.messages.length === 0) return;
-        await this.ensureRestored();
+        // A database outage (a restart, a failover) is waited out, keeping the
+        // partitions; nothing is committed until the batch's alerts are stored.
+        const retry = {
+          heartbeat,
+          stillWanted: () => isRunning() && !isStale(),
+          onRetry: (e: unknown, attempt: number, waitMs: number) => {
+            if (attempt === 1 || attempt % 10 === 0)
+              this.opts.log?.warn({ err: (e as Error).message, attempt, waitMs, partition: batch.partition }, "database unavailable; retrying the batch");
+          },
+        };
+        await retryTransient(() => this.ensureRestored(), retry);
         const events: TelemetryEvent[] = [];
         for (const m of batch.messages) {
           const r = decodeTelemetryMessage(m.value);
           if (r.ok) events.push(r.event); // the writer dead-letters bad messages
         }
+        const keys = new Set(events.map(assetKey));
+        const before = this.rules.snapshot(keys);
         const alerts = this.evaluate(events);
-        if (alerts.length > 0) {
-          const stored = await this.opts.store.insertAlerts(alerts);
-          this.stats.stored += stored;
-          await this.producer.send({
-            topic: Topics.Alerts,
-            acks: -1,
-            messages: alerts.map((a) => ({ key: a.asset_key, value: JSON.stringify(a) })),
-          });
-          this.opts.onAlerts?.(alerts);
+        try {
+          if (alerts.length > 0) {
+            const stored = await retryTransient(() => this.opts.store.insertAlerts(alerts), retry);
+            this.stats.stored += stored;
+            await this.producer.send({
+              topic: Topics.Alerts,
+              acks: -1,
+              messages: alerts.map((a) => ({ key: a.asset_key, value: JSON.stringify(a) })),
+            });
+            this.opts.onAlerts?.(alerts);
+          }
+          // After the alerts are stored and published, before the offset: a crash
+          // before this re-evaluates the batch (same alert ids, stored once); after
+          // it, the fixes are older than the saved state and change nothing.
+          const state = this.opts.stateStore;
+          if (state) await retryTransient(() => state.save(this.rules.snapshot(keys)), retry);
+        } catch (err) {
+          // The batch will be evaluated again (here or wherever its partition goes):
+          // put its assets back as they were, or its alerts would be lost.
+          this.rules.rewind(keys, before);
+          throw err;
         }
-        // After the alerts are stored and published, before the offset: a crash
-        // before this re-evaluates the batch (same alert ids, stored once); after
-        // it, the fixes are older than the saved state and change nothing.
-        if (this.opts.stateStore) await this.opts.stateStore.save(this.rules.snapshot(new Set(events.map(assetKey))));
         resolveOffset(batch.lastOffset());
         await commitOffsetsIfNecessary();
         await heartbeat();

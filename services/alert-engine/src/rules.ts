@@ -90,6 +90,20 @@ export class RuleEngine {
     }
   }
 
+  /**
+   * Puts some assets back exactly as `saved` has them (a snapshot taken before a
+   * batch), forgetting those it doesn't hold: after a batch that could not be
+   * finished, so that evaluating it again raises its alerts again.
+   */
+  rewind(keys: Iterable<string>, saved: readonly SavedAssetState[]): void {
+    const byKey = new Map(saved.map((s) => [s.asset_key, s]));
+    for (const key of keys) {
+      const s = byKey.get(key);
+      if (!s) this.assets.delete(key);
+      else this.assets.set(key, { tsMs: s.ts_ms, inside: new Set(s.inside), speeds: s.speeds.map((x) => ({ ...x })), stopped: s.stopped });
+    }
+  }
+
   /** The state of some assets, to save. */
   snapshot(keys: Iterable<string>): SavedAssetState[] {
     const out: SavedAssetState[] = [];
