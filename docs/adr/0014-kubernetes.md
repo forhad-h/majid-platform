@@ -278,6 +278,21 @@ applied).
   - **A new connection could wait forever** when it landed on the node that had
     just gone. Connections now give up after `DATABASE_CONNECT_TIMEOUT_MS` (10 s)
     and use TCP keepalive.
+- **With the alert engine and analytics sink too** (2026-12-31): the same check
+  now also runs the alert engine and the analytics sink, with a ClickHouse. The van
+  goes in and out of a geofence every 2 s. The check fails unless every accepted
+  fix is also in ClickHouse and every crossing among them raised exactly one
+  alert. It found one more fault, now fixed: **alerts were lost during a
+  failover** (19 of 25 crossings alerted). The engine updates each asset's state as
+  it evaluates a batch, so when storing the batch's alerts failed, evaluating the
+  batch again found nothing new. The engine now waits out a database outage in
+  the batch, as the writer does (`retryTransient`, moved to `@majid/db`). If a
+  batch still can't be finished, its assets are put back as they were before it,
+  so the next try raises the same alerts, which are stored once. In the local run,
+  the load balancer moved after 43 s; all 511 fixes were stored in both stores,
+  all 25 crossings alerted once each, and no service restarted. ClickHouse itself
+  doesn't fail over in this check; its two replicas were checked on their own
+  (2026-12-30).
 
 ## Update, 2026-12-30: Vault run for real on kind
 

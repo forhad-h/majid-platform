@@ -59,7 +59,7 @@ terraform-timescale-check: ## Run the Terraform TimescaleDB failover settings (P
 	deploy/terraform/aws/cloud-init/timescale-failover-check.sh
 
 .PHONY: terraform-timescale-services-check
-terraform-timescale-services-check: ## The same failover with the gateway and writer running on it (needs the services image: SERVICES_IMAGE, default majid-services:dev)
+terraform-timescale-services-check: ## The same failover with the gateway, writer, alert engine and analytics sink running on it (needs the services image: SERVICES_IMAGE, default majid-services:dev)
 	SERVICES_IMAGE=$${SERVICES_IMAGE:-majid-services:dev} deploy/terraform/aws/cloud-init/timescale-failover-check.sh
 
 .PHONY: archive

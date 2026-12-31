@@ -1,6 +1,7 @@
 import pg from "pg";
 
 export { pg };
+export { isTransientDbError, retryTransient } from "./retry.ts";
 export type { Pool, PoolClient } from "pg";
 
 export function databaseUrlFromEnv(env: NodeJS.ProcessEnv = process.env): string {

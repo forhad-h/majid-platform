@@ -11,10 +11,13 @@
 # the platform runs on top instead: a TCP load balancer that, like the AWS one,
 # sends 5432 to whichever node Patroni's REST API calls the primary and cuts
 # connections to a node that stops being it; a broker; the migrations; and the
-# ingest gateway and telemetry writer, connecting as DATABASE_URL does in AWS
-# (timescale.<zone>, sslmode=verify-full). Fixes go in through the gateway every
-# 100 ms while the primary is killed, and every fix the gateway accepted must be
-# in the database afterwards, on both nodes once the old primary is back.
+# ingest gateway, telemetry writer, alert engine and analytics sink (with a
+# ClickHouse), connecting as DATABASE_URL does in AWS (timescale.<zone>,
+# sslmode=verify-full). A van goes in and out of a geofence every 2 s, reporting
+# through the gateway every 100 ms while the primary is killed. Every fix the
+# gateway accepted must be in the database afterwards (on both nodes once the old
+# primary is back) and in ClickHouse, and every crossing among them must have
+# raised its alert exactly once, with no service restarting.
 set -euo pipefail
 cd "$(dirname "$0")/../../../.."
 Z=majid-staging.internal
@@ -23,11 +26,13 @@ IMAGE=timescale/timescaledb-ha:pg16
 ETCD=gcr.io/etcd-development/etcd:v3.5.17
 HAPROXY=haproxy:3.0
 REDPANDA=redpandadata/redpanda:v24.2.7
+CLICKHOUSE=clickhouse/clickhouse-server:24.8
 work=$(mktemp -d)
 names=(timescale-1 timescale-2 witness-3)
 cleanup() {
   docker rm -f majid-tsfail-timescale-1 majid-tsfail-timescale-2 majid-tsfail-etcd-timescale-1 majid-tsfail-etcd-timescale-2 majid-tsfail-etcd-witness-3 \
-    majid-tsfail-lb majid-tsfail-redpanda majid-tsfail-gateway majid-tsfail-writer >/dev/null 2>&1 || true
+    majid-tsfail-lb majid-tsfail-redpanda majid-tsfail-gateway majid-tsfail-writer \
+    majid-tsfail-clickhouse majid-tsfail-alerts majid-tsfail-analytics >/dev/null 2>&1 || true
   docker network rm "$NET" >/dev/null 2>&1 || true
   # The node directories belong to the containers' postgres user (1000).
   sudo chown -R "$(id -u)" "$work"
@@ -135,9 +140,12 @@ CFG
   docker run -d --name majid-tsfail-redpanda --network "$NET" "$REDPANDA" redpanda start --mode=dev-container --smp=1 --memory=1G \
     --overprovisioned --kafka-addr=0.0.0.0:9092 --advertise-kafka-addr=majid-tsfail-redpanda:9092 \
     --schema-registry-addr=0.0.0.0:8081 --set redpanda.auto_create_topics_enabled=false --set redpanda.write_caching_default=false >/dev/null
+  docker run -d --name majid-tsfail-clickhouse --network "$NET" -e CLICKHOUSE_DB=majid -e CLICKHOUSE_USER=majid -e CLICKHOUSE_PASSWORD=majid \
+    -e CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT=1 "$CLICKHOUSE" >/dev/null
   url="postgres://majid:check-majid@timescale.$Z:5432/majid?sslmode=verify-full"
   env_args=(-e "DATABASE_URL=$url" -e NODE_EXTRA_CA_CERTS=/certs/ca.crt -e KAFKA_BROKERS=majid-tsfail-redpanda:9092
-    -e SCHEMA_REGISTRY_URL=http://majid-tsfail-redpanda:8081 -e LOG_LEVEL=warn -v "$work/ca.crt:/certs/ca.crt:ro")
+    -e SCHEMA_REGISTRY_URL=http://majid-tsfail-redpanda:8081 -e CLICKHOUSE_URL=http://majid-tsfail-clickhouse:8123 -e LOG_LEVEL=warn
+    -v "$work/ca.crt:/certs/ca.crt:ro")
   through_lb() { docker run --rm --network "$NET" "${env_args[@]}" "$svc" "$@" >/dev/null 2>&1; }
   ready() { through_lb packages/db/src/cli/migrate.ts; }
   wait_for "the load balancer to reach the primary and the migrations to run" 60 ready
@@ -145,26 +153,47 @@ CFG
     s() { through_lb "$step"; }
     wait_for "$step" 60 s
   done
+  # A geofence the van drives in and out of, made as the query API makes one (with
+  # its H3 covering).
+  # shellcheck disable=SC2016 # TypeScript, not shell
+  geofence() {
+    docker run --rm --network "$NET" "${env_args[@]}" -w /app/packages/geofences "$svc" --input-type=module -e '
+      import { createPool } from "@majid/db";
+      import { PgGeofenceStore } from "@majid/geofences";
+      const pool = createPool();
+      await new PgGeofenceStore(pool).create({ name: "Failover depot", polygon: { type: "Polygon",
+        coordinates: [[[8.53, 47.36], [8.55, 47.36], [8.55, 47.38], [8.53, 47.38], [8.53, 47.36]]] } });
+      await pool.end();' >/dev/null 2>&1
+  }
+  wait_for "the geofence" 60 geofence
+  ch_ready() { docker exec majid-tsfail-clickhouse clickhouse-client -q "SELECT 1" >/dev/null 2>&1; }
+  wait_for "ClickHouse" 60 ch_ready
   # Restarted when they exit, as Kubernetes restarts a crashed pod.
+  services=(writer gateway alerts analytics)
   docker run -d --name majid-tsfail-writer --network "$NET" --restart on-failure "${env_args[@]}" "$svc" services/telemetry-writer/src/main.ts >/dev/null
   docker run -d --name majid-tsfail-gateway --network "$NET" --restart on-failure -p 127.0.0.1:18480:8080 "${env_args[@]}" \
     "$svc" services/ingest-gateway/src/main.ts >/dev/null
+  docker run -d --name majid-tsfail-alerts --network "$NET" --restart on-failure -e ALERT_GEOFENCE_RELOAD_MS=1000 "${env_args[@]}" \
+    "$svc" services/alert-engine/src/main.ts >/dev/null
+  docker run -d --name majid-tsfail-analytics --network "$NET" --restart on-failure "${env_args[@]}" "$svc" services/analytics-sink/src/main.ts >/dev/null
   gw_ready() { curl -fsS -o /dev/null --noproxy 127.0.0.1 http://127.0.0.1:18480/readyz; }
   wait_for "the gateway" 60 gw_ready
-  echo "timescale failover: load balancer, broker, gateway and writer up; DATABASE_URL is timescale.$Z with sslmode=verify-full"
+  echo "timescale failover: load balancer, broker, ClickHouse, gateway, writer, alert engine and analytics sink up; DATABASE_URL is timescale.$Z with sslmode=verify-full"
 
   # A van reporting every 100 ms through the gateway: 15 s before the kill, and on
-  # through the failover. Each fix the gateway accepts (202) is noted.
+  # through the failover, inside the geofence for 20 fixes (2 s), then outside for
+  # 20, and so on. Each fix the gateway accepts (202) is noted, with where it was.
   local base accepted=$work/accepted sent=0
   base=$(date -u +%s)
   : > "$accepted"
   send() {
-    local n=$1 ts code
+    local n=$1 ts code where lon
     ts=$(date -u -d "@$((base + n))" +%Y-%m-%dT%H:%M:%SZ)
+    if [ $(((n / 20) % 2)) = 0 ]; then where=in lon=8.54; else where=out lon=8.60; fi
     code=$(curl -s -o /dev/null -w '%{http_code}' --noproxy 127.0.0.1 -m 5 -X POST http://127.0.0.1:18480/v1/telemetry \
       -H 'content-type: application/json' \
-      -d "{\"source\":\"failover-check\",\"external_id\":\"van-fo\",\"asset_type\":\"vehicle\",\"ts\":\"$ts\",\"lat\":47.37,\"lon\":8.54}" || true)
-    [ "$code" = 202 ] && echo "$ts" >> "$accepted"
+      -d "{\"source\":\"failover-check\",\"external_id\":\"van-fo\",\"asset_type\":\"vehicle\",\"ts\":\"$ts\",\"lat\":47.37,\"lon\":$lon}" || true)
+    [ "$code" = 202 ] && echo "$ts $where" >> "$accepted"
     return 0
   }
   while [ $sent -lt 150 ]; do send $sent; sent=$((sent + 1)); sleep 0.1; done
@@ -201,13 +230,44 @@ CFG
     docker logs --tail 30 majid-tsfail-writer 2>&1
     exit 1
   fi
-  local restarts refused
+  # Every crossing among the accepted fixes, in order (the first fix only sets the
+  # van's state), raises one alert: an enter or an exit at that fix's time.
+  local crossings alerts_held
+  crossings=$(awk 'NR > 1 && $2 != prev { n++ } { prev = $2 } END { print n + 0 }' "$accepted")
+  alerts_db() {
+    psql_on "$other" -d majid -c "SELECT count(*) || ' ' || count(DISTINCT (kind, event_ts)) FROM alerts WHERE asset_key = 'failover-check:van-fo'" 2>/dev/null
+  }
+  all_alerts() { [ "$(alerts_db)" = "$crossings $crossings" ]; }
+  if ! (for _ in $(seq 1 45); do all_alerts && exit 0; sleep 2; done; exit 1); then
+    echo "timescale failover: alerts (all, distinct) $(alerts_db) for $crossings crossings"
+    docker logs --tail 30 majid-tsfail-alerts 2>&1
+    exit 1
+  fi
+  alerts_held=$crossings
+  # ClickHouse took every fix, though only TimescaleDB failed over.
+  in_clickhouse() {
+    docker exec majid-tsfail-clickhouse clickhouse-client -q "SELECT count() FROM majid.telemetry FINAL WHERE source = 'failover-check'" 2>/dev/null
+  }
+  all_in_clickhouse() { [ "$(in_clickhouse)" = "$total" ]; }
+  if ! (for _ in $(seq 1 30); do all_in_clickhouse && exit 0; sleep 2; done; exit 1); then
+    echo "timescale failover: $(in_clickhouse) of $total accepted fixes in ClickHouse"
+    docker logs --tail 30 majid-tsfail-analytics 2>&1
+    exit 1
+  fi
+  local restarts=0 refused name n
   # The services ride the failover out without crashing (a restart would hide a
   # service that stops working until something restarts it).
-  restarts=$(($(docker inspect -f '{{.RestartCount}}' majid-tsfail-writer) + $(docker inspect -f '{{.RestartCount}}' majid-tsfail-gateway)))
-  [ "$restarts" = 0 ] || { echo "timescale failover: the gateway or writer crashed during the failover ($restarts restarts)"; docker logs --tail 30 majid-tsfail-writer 2>&1; exit 1; }
+  for name in "${services[@]}"; do
+    n=$(docker inspect -f '{{.RestartCount}}' "majid-tsfail-$name")
+    if [ "$n" != 0 ]; then
+      echo "timescale failover: the $name service restarted $n times during the failover"
+      docker logs --tail 30 "majid-tsfail-$name" 2>&1
+      restarts=$((restarts + n))
+    fi
+  done
+  [ "$restarts" = 0 ] || exit 1
   refused=$((sent - total))
-  echo "timescale failover: all $total fixes the gateway accepted are stored on $other ($refused of $sent refused; neither service restarted)"
+  echo "timescale failover: all $total fixes the gateway accepted are stored on $other and in ClickHouse, and their $alerts_held geofence crossings raised one alert each ($refused of $sent refused; no service restarted)"
   total_fixes=$total
 }
 
