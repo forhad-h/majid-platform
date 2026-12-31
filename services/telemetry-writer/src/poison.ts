@@ -55,3 +55,37 @@ export async function writeIsolatingPoison(
   }
   return { result, poison };
 }
+
+/**
+ * Runs `write` until it succeeds or fails for a reason a retry won't fix. While the
+ * database is unreachable (restarting, failing over), it waits and tries again,
+ * calling `heartbeat` so the consumer keeps its partitions, and gives up only when
+ * `stillWanted` turns false (shutdown or a rebalance): then the batch is retried by
+ * whoever owns it next, from the last committed offset. Nothing is committed before
+ * the write succeeds, so no fix is lost either way.
+ */
+export async function retryTransient<T>(
+  write: () => Promise<T>,
+  opts: {
+    heartbeat: () => Promise<void>;
+    stillWanted: () => boolean;
+    onRetry?: (error: unknown, attempt: number, waitMs: number) => void;
+    maxWaitMs?: number;
+    sleep?: (ms: number) => Promise<void>;
+  },
+): Promise<T> {
+  const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  const maxWait = opts.maxWaitMs ?? 5_000;
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await write();
+    } catch (e) {
+      if (!isTransientDbError(e) || !opts.stillWanted()) throw e;
+      const waitMs = Math.min(maxWait, 250 * 2 ** Math.min(attempt - 1, 10));
+      opts.onRetry?.(e, attempt, waitMs);
+      await sleep(waitMs);
+      await opts.heartbeat().catch(() => {});
+      if (!opts.stillWanted()) throw e;
+    }
+  }
+}

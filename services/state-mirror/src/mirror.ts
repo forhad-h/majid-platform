@@ -16,6 +16,7 @@ import type { PgDeviceRegistry } from "@majid/devices";
 import { SyncRejected, type PgEdgeSync, type VehicleStateChange } from "@majid/edge-sync";
 import type { PgGeofenceStore } from "@majid/geofences";
 import type { Consumer, Kafka } from "@majid/kafka";
+import { exitOnConsumerCrash } from "@majid/kafka";
 import { sourceRegionOf } from "bayt-al-hikma/failover";
 
 export interface StateMirrorLog {
@@ -24,6 +25,8 @@ export interface StateMirrorLog {
 }
 
 export interface StateMirrorOptions {
+  /** End the process if the consumer stops for good (services set it; tests don't). */
+  exitOnCrash?: boolean;
   kafka: Kafka;
   /** This region's name (for the origin of each copy). */
   region: string;
@@ -130,6 +133,7 @@ export class StateMirror {
   async start(): Promise<void> {
     if (this.opts.topics.length === 0) throw new Error("no other regions to mirror (set MAJID_REGION and MAJID_REGIONS)");
     await this.consumer.connect();
+    if (this.opts.exitOnCrash) exitOnConsumerCrash(this.consumer, "state-mirror");
     await this.consumer.subscribe({ topics: this.opts.topics, fromBeginning: true });
     await this.consumer.run({ eachMessage: async ({ topic, message }) => this.handle(topic, message.value) });
   }

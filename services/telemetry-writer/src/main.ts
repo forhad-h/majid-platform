@@ -12,6 +12,8 @@ const log = serviceLogger("telemetry-writer");
 const config = loadConfig();
 const pool = createPool();
 const writer = new TelemetryWriter({
+  log,
+  exitOnCrash: true,
   kafka: createKafka("telemetry-writer"),
   repository: new TelemetryRepository(pool, config.h3Resolution),
   groupId: config.groupId,

@@ -11,6 +11,7 @@ const config = loadConfig();
 const redis = createRedis();
 const cache = new PositionCache(redis);
 const updater = new PositionCacheUpdater({
+  exitOnCrash: true,
   kafka: createKafka("position-cache"),
   cache,
   groupId: config.groupId,

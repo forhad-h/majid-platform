@@ -1,6 +1,7 @@
 import { assetKey, decodeTelemetryMessage, Topics, type TelemetryEvent } from "@majid/contracts";
 import type { AlertEvent } from "@majid/geofences";
 import type { Consumer, Kafka, Producer } from "@majid/kafka";
+import { exitOnConsumerCrash } from "@majid/kafka";
 import { RuleEngine, type GeofenceSet, type SuddenStopRule } from "./rules.ts";
 import type { AssetStateStore } from "./state-store.ts";
 
@@ -12,6 +13,8 @@ export interface AlertStore {
 }
 
 export interface AlertEngineOptions {
+  /** End the process if the consumer stops for good (services set it; tests don't). */
+  exitOnCrash?: boolean;
   kafka: Kafka;
   store: AlertStore;
   groupId?: string;
@@ -119,6 +122,7 @@ export class AlertEngine {
     }
     await this.producer.connect();
     await this.consumer.connect();
+    if (this.opts.exitOnCrash) exitOnConsumerCrash(this.consumer, "alert-engine");
     await this.consumer.subscribe({ topic: Topics.TelemetryRaw, fromBeginning: this.opts.fromBeginning ?? false });
     this.timer = setInterval(() => {
       this.reload().catch((err) => this.opts.log?.warn({ err: String(err) }, "geofence reload failed"));

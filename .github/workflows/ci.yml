@@ -181,6 +181,10 @@ jobs:
         run: |
           docker build -t majid-services:ci .
           docker build -f deploy/docker/web.Dockerfile -t majid-web:ci .
+      - name: TimescaleDB failover with the gateway and writer running (load balancer follows the primary, no accepted fix lost)
+        env:
+          SERVICES_IMAGE: majid-services:ci
+        run: make terraform-timescale-services-check
       - uses: helm/kind-action@v1
         with:
           cluster_name: majid

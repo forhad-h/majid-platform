@@ -58,6 +58,10 @@ terraform-clickhouse-check: ## Run the Terraform ClickHouse replica pair's setti
 terraform-timescale-check: ## Run the Terraform TimescaleDB failover settings (Patroni, etcd) in containers and fail the primary over
 	deploy/terraform/aws/cloud-init/timescale-failover-check.sh
 
+.PHONY: terraform-timescale-services-check
+terraform-timescale-services-check: ## The same failover with the gateway and writer running on it (needs the services image: SERVICES_IMAGE, default majid-services:dev)
+	SERVICES_IMAGE=$${SERVICES_IMAGE:-majid-services:dev} deploy/terraform/aws/cloud-init/timescale-failover-check.sh
+
 .PHONY: archive
 archive: ## Archive fixes older than 30 days from ClickHouse to the object store as Parquet (one file per day and source)
 	ARCHIVE_S3_URL=$${ARCHIVE_S3_URL:-http://s3:9000/majid-archive} ARCHIVE_S3_ACCESS_KEY=$${ARCHIVE_S3_ACCESS_KEY-majid-archive} \

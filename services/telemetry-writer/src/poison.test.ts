@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { TelemetryEvent } from "@majid/contracts";
 import type { KafkaMessage } from "@majid/kafka";
-import { isTransientDbError, writeIsolatingPoison, type Writer } from "./poison.ts";
+import { isTransientDbError, retryTransient, writeIsolatingPoison, type Writer } from "./poison.ts";
 
 const ev = (id: string, altitude_m = 100): TelemetryEvent => ({
   schema_version: 1,
@@ -64,5 +64,42 @@ describe("writeIsolatingPoison", () => {
     expect(isTransientDbError(pgError("ECONNREFUSED", "x"))).toBe(true);
     expect(isTransientDbError(pgError("22003", "overflow"))).toBe(false);
     expect(isTransientDbError(pgError("23503", "fk"))).toBe(false);
+  });
+});
+
+describe("retryTransient", () => {
+  const noSleep = async () => {};
+  it("waits out a database outage, heartbeating, then returns the write", async () => {
+    let calls = 0;
+    let beats = 0;
+    const waits: number[] = [];
+    const result = await retryTransient(
+      async () => {
+        calls += 1;
+        if (calls < 4) throw Object.assign(new Error("Connection terminated unexpectedly"), {});
+        return "stored";
+      },
+      { heartbeat: async () => void (beats += 1), stillWanted: () => true, sleep: noSleep, onRetry: (_e, _a, ms) => waits.push(ms) },
+    );
+    expect(result).toBe("stored");
+    expect(calls).toBe(4);
+    expect(beats).toBe(3);
+    expect(waits).toEqual([250, 500, 1000]);
+  });
+
+  it("gives up at once on an error a retry won't fix, and when the batch is no longer wanted", async () => {
+    const bad = Object.assign(new Error("invalid input"), { code: "22P02" });
+    await expect(retryTransient(async () => Promise.reject(bad), { heartbeat: async () => {}, stillWanted: () => true, sleep: noSleep })).rejects.toBe(bad);
+    let wanted = true;
+    const down = new Error("Connection terminated unexpectedly");
+    await expect(
+      retryTransient(
+        async () => {
+          wanted = false;
+          throw down;
+        },
+        { heartbeat: async () => {}, stillWanted: () => wanted, sleep: noSleep },
+      ),
+    ).rejects.toBe(down);
   });
 });

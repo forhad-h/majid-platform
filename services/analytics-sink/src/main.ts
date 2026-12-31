@@ -12,7 +12,7 @@ const config = {
   fromBeginning: (process.env.ANALYTICS_SINK_FROM_BEGINNING ?? "true") === "true",
   h3Resolution: Number(process.env.H3_RESOLUTION ?? DEFAULT_H3_RESOLUTION),
 };
-const sink = new AnalyticsSink({ kafka: createKafka("analytics-sink"), clickhouse, ...config });
+const sink = new AnalyticsSink({ kafka: createKafka("analytics-sink"), clickhouse, ...config, exitOnCrash: true });
 await sink.start();
 log.info(config, "copying telemetry.raw into ClickHouse");
 

@@ -1,8 +1,8 @@
 import { assetKey, Topics, type TelemetryEvent } from "@majid/contracts";
-import { telemetryTopics, type Consumer, type Kafka, type KafkaMessage, type Producer } from "@majid/kafka";
+import { exitOnConsumerCrash, telemetryTopics, type Consumer, type Kafka, type KafkaMessage, type Producer } from "@majid/kafka";
 import { decodeBatch, type InvalidMessage } from "./decode.ts";
 import { SpanKind, SpanStatusCode, context, extractTraceContext, getTracer, lazyCounter, lazyHistogram } from "@majid/telemetry";
-import { writeIsolatingPoison } from "./poison.ts";
+import { retryTransient, writeIsolatingPoison } from "./poison.ts";
 import type { TelemetryRepository, WriteResult } from "./repository.ts";
 
 const tracer = getTracer("@majid/telemetry-writer");
@@ -27,6 +27,8 @@ export interface WriterStats {
 }
 
 export interface TelemetryWriterOptions {
+  /** End the process if the consumer stops for good (services set it; tests don't). */
+  exitOnCrash?: boolean;
   /** Topics to read; default `telemetryTopics()` (the local topic and, multi-region, the copies). */
   topics?: string[];
   kafka: Kafka;
@@ -35,6 +37,7 @@ export interface TelemetryWriterOptions {
   partitionsConsumedConcurrently?: number;
   fromBeginning?: boolean;
   onBatch?: (r: WriteResult & { deadLettered: number }) => void;
+  log?: { warn(obj: object, msg?: string): void; error(obj: object, msg?: string): void };
 }
 
 /**
@@ -62,6 +65,7 @@ export class TelemetryWriter {
   async start(): Promise<void> {
     await this.dlqProducer.connect();
     await this.consumer.connect();
+    if (this.opts.exitOnCrash) exitOnConsumerCrash(this.consumer, "telemetry-writer");
     await this.consumer.subscribe({ topics: this.opts.topics ?? telemetryTopics(), fromBeginning: this.opts.fromBeginning ?? true });
     await this.consumer.run({
       partitionsConsumedConcurrently: this.opts.partitionsConsumedConcurrently ?? 1,
@@ -72,7 +76,16 @@ export class TelemetryWriter {
         const t0 = performance.now();
         consumerLag.record(Number(batch.offsetLag()), { "messaging.kafka.partition": batch.partition });
         const { valid, validMessages, invalid } = decodeBatch(batch.messages);
-        const { result, poison } = await writeIsolatingPoison(this.opts.repository, valid, validMessages);
+        // A database outage (a restart, a failover) is waited out here, keeping the
+        // partitions; offsets are committed only once the batch is stored.
+        const { result, poison } = await retryTransient(() => writeIsolatingPoison(this.opts.repository, valid, validMessages), {
+          heartbeat,
+          stillWanted: () => isRunning() && !isStale(),
+          onRetry: (e, attempt, waitMs) => {
+            if (attempt === 1 || attempt % 10 === 0)
+              this.opts.log?.warn({ err: (e as Error).message, attempt, waitMs, partition: batch.partition }, "database unavailable; retrying the batch");
+          },
+        });
         invalid.push(...poison);
         if (invalid.length > 0) await this.deadLetter(batch.topic, batch.partition, invalid);
         this.traceStored(batch.topic, batch.partition, valid, validMessages, new Set(poison.map((p) => p.message)), started);
