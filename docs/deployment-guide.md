@@ -101,23 +101,38 @@ Without Argo CD: `kubectl kustomize --enable-helm deploy/kustomize/overlays/prod
 
 ## 6. More than one region
 
-Repeat steps 1 to 5 per region (one EKS cluster, MSK and Redis each), then for
-each region's release:
+Each region is its own stack from `deploy/terraform/aws`, with its own state, and
+`deploy/terraform/regions` links them:
 
-1. Set `region.name` and `region.all` (the same list everywhere).
-2. Write one MirrorMaker 2 properties file for all regions with
-   `mirrorMaker2Properties` from `bayt-al-hikma/failover` (each region's MSK
-   bootstrap servers, `security.protocol = SSL` per region), and set
-   `region.mirror.enabled` and `region.mirror.properties`. Example:
-   `deploy/helm/majid/values-region-example.yaml`.
-3. Give edge agents every region's gateway in order of preference:
-   `EDGE_GATEWAY_URLS=eu=https://eu.example:8443/v1/telemetry,us=https://us.example:8443/v1/telemetry`.
+1. Give each region its own address range and the other regions' ranges:
+   `vpc_cidr` and `peer_cidrs` (`deploy/terraform/aws/prod-eu.tfvars.example`,
+   `prod-us`, `prod-ap`). Apply each region with its own backend key. Kafka (9094)
+   and the schema registry port (8081) then accept the other regions.
+2. Apply `deploy/terraform/regions` (`prod.tfvars.example`), which reads the
+   regions' states. Every pair of VPCs is peered with routes both ways, and each
+   region's private zone (`<environment>.internal`) answers in the other regions'
+   VPCs. Its `mirror_sources` output gives each region's MirrorMaker 2 the other
+   regions' Kafka bootstrap brokers, and `region_names` gives the order.
+3. Put each region's schema registry behind an internal load balancer (a
+   Service in the data namespace with
+   `service.beta.kubernetes.io/aws-load-balancer-scheme: internal`). Then list
+   them all, in the agreed order, in every release's `region.schemaRegistries`.
+4. Repeat steps 2 to 5 per region (one EKS cluster, MSK and Redis each), then for
+   each region's release:
+   - Set `region.name` and `region.all` (the same list everywhere).
+   - Write one MirrorMaker 2 properties file for all regions with
+     `mirrorMaker2Properties` from `bayt-al-hikma/failover` (each region's MSK
+     bootstrap servers, `security.protocol = SSL` per region), and set
+     `region.mirror.enabled` and `region.mirror.properties`. Example:
+     `deploy/helm/majid/values-region-example.yaml`.
+   - Give edge agents every region's gateway in order of preference:
+     `EDGE_GATEWAY_URLS=eu=https://eu.example:8443/v1/telemetry,us=https://us.example:8443/v1/telemetry`.
 
 Each region then stores the whole fleet, devices fail over between regions on
 their own, and MirrorMaker 2 restarts itself when its copies stop moving
-([ADR 0016](adr/0016-multi-region.md), [ADR 0017](adr/0017-chaos.md)). The schema
-registry, geofences and devices are still per region; keep them the same in
-every region.
+([ADR 0016](adr/0016-multi-region.md), [ADR 0017](adr/0017-chaos.md)). Schemas,
+vehicle state, geofences and devices are shared between regions by the state
+mirror.
 
 ## 7. Check it
 
@@ -142,7 +157,6 @@ every region.
 
 ## Not covered yet
 
-- TimescaleDB, ClickHouse, the schema registry, EMQX and Vault in Terraform.
+- The schema registry and EMQX in Terraform (TimescaleDB, ClickHouse and Vault are in it).
 - A health-checked DNS record (Route 53 failover) for clients that can't fail over themselves.
-- A shared schema registry and replicated geofence and device changes across regions.
 - Outbound network policies, and an image signing and scanning step.

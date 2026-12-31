@@ -1,0 +1,9 @@
+# Region us of three (deploy/terraform/regions links them). Each region is its own
+# apply with its own state, e.g.
+#   terraform init -backend-config=env/prod-us.s3.tfbackend
+#   terraform apply -var-file=prod-us.tfvars
+environment = "prod-us"
+region      = "us-east-1"
+vpc_cidr    = "10.42.0.0/16"
+peer_cidrs  = ["10.41.0.0/16", "10.43.0.0/16"]
+node_count  = { desired = 3, min = 3, max = 6 }

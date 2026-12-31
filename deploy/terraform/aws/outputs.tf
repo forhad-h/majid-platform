@@ -56,3 +56,24 @@ output "vault_kms_key_id" {
   description = "The KMS key Vault unseals with."
   value       = aws_kms_key.vault.key_id
 }
+
+# For deploy/terraform/regions, which links the regions' networks.
+output "region" {
+  value = var.region
+}
+
+output "vpc_id" {
+  value = aws_vpc.this.id
+}
+
+output "vpc_cidr" {
+  value = var.vpc_cidr
+}
+
+output "private_route_table_id" {
+  value = aws_route_table.private.id
+}
+
+output "internal_zone_id" {
+  value = aws_route53_zone.internal.zone_id
+}

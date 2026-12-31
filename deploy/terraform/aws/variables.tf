@@ -15,6 +15,12 @@ variable "vpc_cidr" {
   default     = "10.40.0.0/16"
 }
 
+variable "peer_cidrs" {
+  description = "VPC address ranges of the other regions, with several regions (deploy/terraform/regions links the VPCs). Kafka and the schema registry accept connections from them, for MirrorMaker 2 and the state mirror. Empty with one region."
+  type        = list(string)
+  default     = []
+}
+
 variable "kubernetes_version" {
   description = "EKS control plane version."
   type        = string

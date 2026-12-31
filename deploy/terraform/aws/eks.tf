@@ -38,6 +38,20 @@ resource "aws_eks_cluster" "this" {
   depends_on                = [aws_iam_role_policy_attachment.cluster]
 }
 
+# The other regions' state mirrors copy this region's schemas, and their services
+# register new ones here while an earlier region is down (ADR 0016). They reach the
+# schema registry through an internal load balancer in front of it (its Service in
+# the data namespace, see docs/deployment-guide.md), which keeps their addresses.
+resource "aws_vpc_security_group_ingress_rule" "schema_registry_from_peers" {
+  for_each          = toset(var.peer_cidrs)
+  security_group_id = aws_eks_cluster.this.vpc_config[0].cluster_security_group_id
+  description       = "Schema registry from another region"
+  cidr_ipv4         = each.value
+  ip_protocol       = "tcp"
+  from_port         = 8081
+  to_port           = 8081
+}
+
 data "aws_iam_policy_document" "node_assume" {
   statement {
     actions = ["sts:AssumeRole"]
