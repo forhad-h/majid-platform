@@ -1,10 +1,12 @@
 import { cellToBigInt, type H3Cell } from "bayt-al-hikma/h3";
 import { coveringFor, type IndexedGeofence } from "bayt-al-hikma/geofence";
+import { changedFields } from "bayt-al-hikma/failover";
 import type { GeoJsonPolygon } from "bayt-al-hikma/geo";
 import { Topics } from "@majid/contracts";
 import {
   appendAudit,
   claimRemoteChange,
+  claimRemoteFields,
   enqueueOutbox,
   stateChange,
   withTransaction,
@@ -145,8 +147,32 @@ function toAlert(r: AlertRow): StoredAlert {
   };
 }
 
-function geofenceChange(type: string, g: Geofence) {
-  return stateChange(Topics.StateChanges, type, `geofence:${g.id}`, g);
+/**
+ * A geofence as the flat fields that change on their own and merge field by
+ * field across regions: name, description, polygon, active and each alert rule
+ * (`rules.enter`, `rules.exit`). Two regions changing different fields at once
+ * both keep both changes (ADR 0016).
+ */
+export function geofenceFields(g: Pick<Geofence, "name" | "description" | "polygon" | "active" | "rules">): Record<string, unknown> {
+  const out: Record<string, unknown> = { name: g.name, description: g.description, polygon: g.polygon, active: g.active };
+  for (const [k, v] of Object.entries({ ...DEFAULT_RULES, ...g.rules })) out[`rules.${k}`] = v;
+  return out;
+}
+
+/** The record with `fields` (some or all of geofenceFields) laid over it. */
+export function withGeofenceFields<G extends Pick<Geofence, "name" | "description" | "polygon" | "active" | "rules">>(g: G, fields: Record<string, unknown>): G {
+  const rules: Record<string, unknown> = { ...DEFAULT_RULES, ...g.rules };
+  const out: Record<string, unknown> = { ...g };
+  for (const [k, v] of Object.entries(fields)) {
+    if (k.startsWith("rules.")) rules[k.slice("rules.".length)] = v;
+    else if (k === "name" || k === "description" || k === "polygon" || k === "active") out[k] = v;
+  }
+  return { ...(out as G), rules: rules as unknown as GeofenceRules };
+}
+
+function geofenceChange(type: string, g: Geofence, changed: string[]) {
+  const m = stateChange(Topics.StateChanges, type, `geofence:${g.id}`, g);
+  return { ...m, payload: { ...(m.payload as StateChange<Geofence>), changed } };
 }
 
 export class PgGeofenceStore implements GeofenceStore {
@@ -217,7 +243,7 @@ export class PgGeofenceStore implements GeofenceStore {
         ],
       );
       const created = toGeofence(r.rows[0]!);
-      await enqueueOutbox(client, [geofenceChange("geofence.created", created)]);
+      await enqueueOutbox(client, [geofenceChange("geofence.created", created, Object.keys(geofenceFields(created)))]);
       await appendAudit(client, {
         actor: by.actor,
         action: "geofence.created",
@@ -257,7 +283,7 @@ export class PgGeofenceStore implements GeofenceStore {
       );
       if (!r.rows[0]) return null;
       const updated = toGeofence(r.rows[0]);
-      await enqueueOutbox(client, [geofenceChange("geofence.updated", updated)]);
+      await enqueueOutbox(client, [geofenceChange("geofence.updated", updated, changedFields(geofenceFields(current), geofenceFields(updated)))]);
       // What changed, before and after; a new polygon is noted, not copied.
       const changes: Record<string, { from: unknown; to: unknown }> = {};
       for (const k of ["name", "description", "active"] as const)
@@ -299,19 +325,24 @@ export class PgGeofenceStore implements GeofenceStore {
 
   /**
    * Applies a geofence change another region made (its `state.changes` event, copied
-   * here), when it is newer than what this region last made or applied for that
-   * geofence; an older one is dropped ("stale"). Nothing goes back into the outbox,
-   * so copies never loop. The audit log records it with the region as the actor. The
-   * row's updated_at is set to now, so the alert engine reloads its index.
+   * here). A delete applies when it is newer than what this region last made or
+   * applied for the geofence. Any other change is merged field by field: it brings
+   * only the fields it changed more recently than this region did, so a rename in
+   * one region and a switch-off in another at the same time both survive (a change
+   * without field versions, from before they existed, is taken whole when newer).
+   * A change with nothing newer is dropped ("stale"). Nothing goes back into the
+   * outbox, so copies never loop. The audit log records it with the region as the
+   * actor, and updated_at is set to now, so the alert engine reloads its index.
    */
   async applyRemote(change: StateChange<Partial<Geofence>>, origin: string): Promise<RemoteApplyResult> {
     const id = change.entity_id.startsWith("geofence:") ? change.entity_id.slice("geofence:".length) : "";
     if (!UUID.test(id)) throw new Error(`not a geofence change: ${change.entity_id}`);
     const deleted = change.type === "geofence.deleted";
     return withTransaction(this.pool, async (client) => {
-      if (!(await claimRemoteChange(client, change.entity_id, { at: change.at, origin }, deleted))) return "stale";
+      const version = { at: change.at, origin };
       const by = { actor: `region:${origin}`, details: { replicated_from: origin, version: change.at } };
       if (deleted) {
+        if (!(await claimRemoteChange(client, change.entity_id, version, true))) return "stale";
         await client.query("UPDATE alerts SET geofence_id = NULL WHERE geofence_id = $1", [id]);
         const r = await client.query<{ name: string }>("DELETE FROM geofences WHERE id = $1 RETURNING name", [id]);
         if (r.rows[0]) {
@@ -321,7 +352,23 @@ export class PgGeofenceStore implements GeofenceStore {
       }
       const g = change.data;
       if (!g.polygon || typeof g.name !== "string") throw new Error(`geofence change ${change.entity_id} has no polygon or name`);
-      const covering = coveringFor(g.polygon);
+      const incoming = { name: g.name, description: g.description ?? null, polygon: g.polygon, active: g.active ?? true, rules: { ...DEFAULT_RULES, ...g.rules } };
+      const take = change.field_versions
+        ? await claimRemoteFields(client, change.entity_id, version, change.field_versions)
+        : (await claimRemoteChange(client, change.entity_id, version, false))
+          ? "all"
+          : null;
+      if (take === null || take.length === 0) return "stale";
+      const current = take === "all" ? null : await this.get(id, client, true);
+      let next = incoming;
+      if (current && take !== "all") {
+        const from = geofenceFields(incoming);
+        next = withGeofenceFields(
+          { name: current.name, description: current.description, polygon: current.polygon, active: current.active, rules: current.rules },
+          Object.fromEntries(take.map((f) => [f, from[f]])),
+        );
+      }
+      const covering = coveringFor(next.polygon);
       const r = await client.query<{ inserted: boolean }>(
         `INSERT INTO geofences (id, name, description, geom, rules, active, covering_resolution, covering_cells, created_at, updated_at)
          VALUES ($1, $2, $3, ST_SetSRID(ST_GeomFromGeoJSON($4), 4326), $5, $6, $7, $8::bigint[], COALESCE($9::timestamptz, NOW()), NOW())
@@ -331,11 +378,11 @@ export class PgGeofenceStore implements GeofenceStore {
          RETURNING (xmax = 0) AS inserted`,
         [
           id,
-          g.name,
-          g.description ?? null,
-          JSON.stringify(g.polygon),
-          JSON.stringify({ ...DEFAULT_RULES, ...g.rules }),
-          g.active ?? true,
+          next.name,
+          next.description,
+          JSON.stringify(next.polygon),
+          JSON.stringify(next.rules),
+          next.active,
           covering.resolution,
           covering.cells.map((c) => cellToBigInt(c).toString()),
           g.created_at ?? null,
@@ -346,7 +393,7 @@ export class PgGeofenceStore implements GeofenceStore {
         action: r.rows[0]!.inserted ? "geofence.created" : "geofence.updated",
         resourceType: "geofence",
         resourceId: id,
-        details: { ...by.details, name: g.name, active: g.active ?? true, rules: g.rules, cells: covering.cells.length },
+        details: { ...by.details, name: next.name, active: next.active, rules: next.rules, cells: covering.cells.length, fields: take },
       });
       return "applied";
     });

@@ -103,6 +103,13 @@ export interface StateChange<T = unknown> {
   /** ...and by which region (empty with one region). Other regions apply it when it is newer. */
   region?: string;
   data: T;
+  /**
+   * Set by the writer: the fields this change touched (names of the record's flat
+   * fields). Replaced before the event goes out by `field_versions`.
+   */
+  changed?: string[];
+  /** The version of the last change to each field, for records merged field by field. */
+  field_versions?: Record<string, { at: string; origin: string }>;
 }
 
 /**
@@ -114,8 +121,16 @@ async function versioned(db: Queryable, m: OutboxMessage): Promise<OutboxMessage
   const change = m.payload as Partial<StateChange> | null;
   if (m.topic !== REPLICATED_TOPIC || !change || typeof change !== "object" || typeof change.entity_id !== "string" || typeof change.type !== "string") return m;
   const region = localRegion();
-  const at = await recordLocalChange(db, change.entity_id, region, change.type.endsWith(".deleted"), change.at ? new Date(change.at) : new Date());
-  return { ...m, payload: { ...change, at: at.toISOString(), region } };
+  const { changed, ...rest } = change;
+  const { at, fieldVersions } = await recordLocalChange(
+    db,
+    change.entity_id,
+    region,
+    change.type.endsWith(".deleted"),
+    change.at ? new Date(change.at) : new Date(),
+    changed,
+  );
+  return { ...m, payload: { ...rest, at: at.toISOString(), region, ...(fieldVersions ? { field_versions: fieldVersions } : {}) } };
 }
 
 export function stateChange<T>(topic: string, type: string, entityId: string, data: T, now = new Date()): OutboxMessage {
