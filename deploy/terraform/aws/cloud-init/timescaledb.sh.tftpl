@@ -179,7 +179,9 @@ postgresql:
     - local replication replicator scram-sha-256
     - hostssl replication replicator $VPC_CIDR scram-sha-256
     - hostssl all postgres $VPC_CIDR scram-sha-256
-    - hostssl majid majid $VPC_CIDR scram-sha-256
+    # majid, and the users Vault issues (members of majid), and Vault itself.
+    - hostssl majid +majid $VPC_CIDR scram-sha-256
+    - hostssl majid vault $VPC_CIDR scram-sha-256
 PATRONI
 chown postgres:postgres /etc/patroni/config.yml
 chmod 600 /etc/patroni/config.yml
@@ -202,6 +204,14 @@ SELECT format('CREATE ROLE majid LOGIN PASSWORD %L', :'pw') WHERE NOT EXISTS (SE
 UNION ALL
 SELECT format('ALTER ROLE majid PASSWORD %L', :'pw') WHERE EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'majid') \gexec
 SELECT 'CREATE DATABASE majid OWNER majid' WHERE NOT EXISTS (SELECT 1 FROM pg_database WHERE datname = 'majid') \gexec
+SQL
+  # The role Vault signs in as to issue database users: created once, never reset
+  # here, since Vault rotates its password on first use and is then the only one
+  # who knows it.
+  vault_password=$(secret timescale_vault_password)
+  sudo -u postgres psql -v ON_ERROR_STOP=1 -v pw="$vault_password" <<'SQL'
+SELECT format('CREATE ROLE vault LOGIN CREATEROLE PASSWORD %L', :'pw') WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'vault') \gexec
+GRANT majid TO vault WITH ADMIN OPTION;
 SQL
   sudo -u postgres psql -v ON_ERROR_STOP=1 -d majid -c "CREATE EXTENSION IF NOT EXISTS timescaledb" -c "CREATE EXTENSION IF NOT EXISTS postgis"
 fi

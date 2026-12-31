@@ -126,6 +126,13 @@ resource "random_password" "postgres" {
   special = false
 }
 
+# Vault's own sign-in for issuing database users (deploy/terraform/vault-config);
+# Vault rotates it on first use, so this one only works until then.
+resource "random_password" "timescale_vault" {
+  length  = 32
+  special = false
+}
+
 resource "random_password" "replication" {
   length  = 32
   special = false
@@ -147,12 +154,13 @@ resource "aws_secretsmanager_secret_version" "stores" {
   # Each node reads its own certificate and key (cert_<node>, key_<node>).
   secret_string = jsonencode(merge(
     {
-      timescale_password   = random_password.timescale.result
-      postgres_password    = random_password.postgres.result
-      clickhouse_password  = random_password.clickhouse.result
-      replication_password = random_password.replication.result
-      interserver_password = random_password.interserver.result
-      ca_cert              = tls_self_signed_cert.store_ca.cert_pem
+      timescale_password       = random_password.timescale.result
+      postgres_password        = random_password.postgres.result
+      clickhouse_password      = random_password.clickhouse.result
+      replication_password     = random_password.replication.result
+      timescale_vault_password = random_password.timescale_vault.result
+      interserver_password     = random_password.interserver.result
+      ca_cert                  = tls_self_signed_cert.store_ca.cert_pem
     },
     { for k, _ in local.stores : "cert_${replace(k, "-", "_")}" => tls_locally_signed_cert.store[k].cert_pem },
     { for k, _ in local.stores : "key_${replace(k, "-", "_")}" => tls_private_key.store[k].private_key_pem },

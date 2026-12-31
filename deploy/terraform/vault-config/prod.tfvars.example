@@ -1,2 +1,6 @@
 environment = "prod"
 namespace   = "majid"
+# Vault-issued database users (the chart's secrets.vault.database):
+database_address = "timescale.majid-prod.internal:5432/majid?sslmode=verify-full&sslrootcert=/vault/userconfig/vault-tls/ca.crt"
+# database_admin_password: from the stores secret (timescale_vault_password), with
+#   TF_VAR_database_admin_password=... rather than in this file.

@@ -4,7 +4,8 @@ Network policies (ingress). Every pod of the release refuses traffic except:
     from networkPolicy.publicFrom (anywhere when empty);
   - internal services (the MQTT bridge's sign-in port) only from this release's
     pods and networkPolicy.mqttAuthFrom;
-  - the in-cluster data stores, only from this release's own pods, except the
+  - the in-cluster data stores, only from this release's own pods (and TimescaleDB
+    from networkPolicy.databaseFrom), except the
     broker's device listener (8883), from networkPolicy.mqttDevicesFrom
     (anywhere when empty);
 Services without a port (writer, position cache, alert engine, ...) take no
@@ -135,6 +136,11 @@ spec:
         - podSelector:
             matchLabels:
               app.kubernetes.io/instance: {{ .Release.Name }}
+    {{- with .Values.networkPolicy.databaseFrom }}
+    # networkPolicy.databaseFrom: TimescaleDB only (5432 is its port alone).
+    - from: {{- toYaml . | nindent 8 }}
+      ports: [{ port: 5432 }]
+    {{- end }}
 {{- end }}
 {{- if and .Values.infra.enabled .Values.infra.emqx.enabled .Values.infra.emqx.deviceListener.enabled }}
 ---

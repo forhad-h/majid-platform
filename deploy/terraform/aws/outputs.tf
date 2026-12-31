@@ -22,6 +22,11 @@ output "database_url" {
   value       = "postgres://majid:PASSWORD@${local.timescale_host}:5432/majid?sslmode=verify-full"
 }
 
+output "timescale_vault_address" {
+  description = "database_address for deploy/terraform/vault-config: where Vault creates database users (its pods hold the stores' CA)."
+  value       = "${local.timescale_host}:5432/majid?sslmode=verify-full&sslrootcert=/vault/userconfig/vault-tls/ca.crt"
+}
+
 output "database_replica_url" {
   description = "The TimescaleDB standby, read-only, for reports that can lag a little (Patroni promotes it by itself if the primary is lost)."
   value       = "postgres://majid:PASSWORD@${local.timescale_host}:5433/majid?sslmode=verify-full"

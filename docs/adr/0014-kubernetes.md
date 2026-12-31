@@ -319,3 +319,35 @@ cluster:
 Before this, the only check outside Kubernetes was a local Vault container: every
 resource applies there except the Kubernetes sign-in config, which needs Vault
 inside a cluster (it reads the pod's service account CA).
+
+## Update, 2026-12-31: database users from Vault
+
+The services no longer share one database password from the kv path. With the
+chart's `secrets.vault.database` (on in the prod overlay), each pod gets a
+TimescaleDB user of its own from Vault's database secrets engine
+(`deploy/terraform/vault-config`, `database_address`):
+
+- **Vault's own sign-in.** Vault connects as `vault`, a role cloud-init creates once
+  (CREATEROLE, admin of `majid`; its first password is in the stores secret), and
+  rotates that password as soon as it is configured, so afterwards only Vault knows it.
+  cloud-init never resets it.
+- **The users.** Each is a member of `majid` and acts as `majid` (`SET role` on sign-in),
+  so tables a migration creates still belong to `majid`. pg_hba admits members of
+  `majid` (`+majid`). A lease lasts an hour and the pod's agent renews it, up to a
+  day. When a lease ends, Vault ends that user's sessions and drops it.
+- **Changing users under a running service.** A process can't swap its connection
+  string, so the chart sets `MAJID_SECRETS_FILE` and `createPool` watches that file.
+  Before the user's lease reaches its maximum, the agent fetches a new user and
+  rewrites the file. The service sees a new `DATABASE_URL` and shuts down as on
+  SIGTERM (consumers commit offsets only after their writes, so nothing is lost),
+  and Kubernetes restarts the container, which signs in as the new user.
+  The agent's cache is on (`agent-cache-enable`), so the sidecar keeps the user the
+  init container fetched. Without it the sidecar fetched a second user at once, and
+  every service restarted once just after it started.
+- **Checked on kind** (`make vault-kind`, CI): the release's in-cluster TimescaleDB
+  lets the `vault` namespace in (`networkPolicy.databaseFrom`), and vault-config is
+  applied with 60-second leases and a 3-minute maximum. The services sign in as
+  Vault-issued users and none as `majid`, and Vault's first password no longer works.
+  No service restarts on its way up. The writer moves to a new user and restarts once, its old user is dropped, and fixes
+  still go in. On kind `majid` is a superuser, so `vault` is one too; in AWS it is not.
+
