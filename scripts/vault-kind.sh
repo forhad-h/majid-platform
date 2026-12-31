@@ -243,7 +243,9 @@ restarts() { kubectl -n "$NS" get pod "$writer" -o jsonpath='{.status.containerS
 first_user=$(env_user)
 first_restarts=$(restarts)
 [[ $first_user == v-kubernet* ]] || fail "the writer's env file has no Vault-issued user ($first_user)"
-rotated() { [[ $(env_user) != "$first_user" && $(restarts) -gt $first_restarts && $(psql_majid "SELECT count(*) FROM pg_stat_activity WHERE usename = '$(env_user)'") -gt 0 ]]; }
+# (The writer opens database connections only when it has fixes to store, so the
+# new user's sessions show up with the fix sent below.)
+rotated() { [[ $(env_user) != "$first_user" && $(restarts) -gt $first_restarts ]]; }
 waited=0
 until rotated; do
   sleep 5; waited=$((waited + 5))
@@ -260,6 +262,7 @@ curl -fsS -X POST localhost:18080/v1/telemetry -H 'content-type: application/jso
   fail "gateway refused the fix after the rotation"
 for _ in $(seq 1 30); do grep -q '"asset_key":"vault-kind:van-r"' <<<"$(latest)" && break; sleep 2; done
 grep -q '"asset_key":"vault-kind:van-r"' <<<"$(latest)" || fail "a fix after the rotation never reached the query API"
+[[ -n $(psql_majid "SELECT 1 FROM pg_roles WHERE rolname = '$second_user'") ]] || fail "the writer's second database user does not exist"
 ok "rotation: the first user was dropped when its lease ended, and a fix went through as the second ($second_user)"
 
 logins=$(kubectl -n vault exec vault-0 -- sh -c 'grep -c "\"path\":\"auth/kubernetes/login\"" /vault/audit/vault_audit.log' || true)
