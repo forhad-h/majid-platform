@@ -1,8 +1,11 @@
 import { DEFAULT_H3_RESOLUTION, decodeTelemetryMessage, Topics } from "@majid/contracts";
 import { newRows, toRow, type ClickHouse, type TelemetryRow } from "@majid/analytics";
 import { telemetryTopics, type Consumer, type Kafka } from "@majid/kafka";
+import { exitOnConsumerCrash } from "@majid/kafka";
 
 export interface AnalyticsSinkOptions {
+  /** End the process if the consumer stops for good (services set it; tests don't). */
+  exitOnCrash?: boolean;
   kafka: Kafka;
   clickhouse: Pick<ClickHouse, "insert" | "query">;
   groupId?: string;
@@ -55,6 +58,7 @@ export class AnalyticsSink {
 
   async start(): Promise<void> {
     await this.consumer.connect();
+    if (this.opts.exitOnCrash) exitOnConsumerCrash(this.consumer, "analytics-sink");
     await this.consumer.subscribe({ topics: telemetryTopics(), fromBeginning: this.opts.fromBeginning ?? true });
     const res = this.opts.h3Resolution ?? DEFAULT_H3_RESOLUTION;
     await this.consumer.run({

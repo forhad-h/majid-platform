@@ -6,16 +6,28 @@
 # Patroni promotes the standby by itself, that nothing acknowledged is lost, that
 # the new primary takes writes, and that the old primary rejoins as a standby.
 #   make terraform-timescale-check   (needs Docker and terraform)
+#
+# With SERVICES_IMAGE (the services image; make terraform-timescale-services-check),
+# the platform runs on top instead: a TCP load balancer that, like the AWS one,
+# sends 5432 to whichever node Patroni's REST API calls the primary and cuts
+# connections to a node that stops being it; a broker; the migrations; and the
+# ingest gateway and telemetry writer, connecting as DATABASE_URL does in AWS
+# (timescale.<zone>, sslmode=verify-full). Fixes go in through the gateway every
+# 100 ms while the primary is killed, and every fix the gateway accepted must be
+# in the database afterwards, on both nodes once the old primary is back.
 set -euo pipefail
 cd "$(dirname "$0")/../../../.."
 Z=majid-staging.internal
 NET=majid-tsfail
 IMAGE=timescale/timescaledb-ha:pg16
 ETCD=gcr.io/etcd-development/etcd:v3.5.17
+HAPROXY=haproxy:3.0
+REDPANDA=redpandadata/redpanda:v24.2.7
 work=$(mktemp -d)
 names=(timescale-1 timescale-2 witness-3)
 cleanup() {
-  docker rm -f majid-tsfail-timescale-1 majid-tsfail-timescale-2 majid-tsfail-etcd-timescale-1 majid-tsfail-etcd-timescale-2 majid-tsfail-etcd-witness-3 >/dev/null 2>&1 || true
+  docker rm -f majid-tsfail-timescale-1 majid-tsfail-timescale-2 majid-tsfail-etcd-timescale-1 majid-tsfail-etcd-timescale-2 majid-tsfail-etcd-witness-3 \
+    majid-tsfail-lb majid-tsfail-redpanda majid-tsfail-gateway majid-tsfail-writer >/dev/null 2>&1 || true
   docker network rm "$NET" >/dev/null 2>&1 || true
   # The node directories belong to the containers' postgres user (1000).
   sudo chown -R "$(id -u)" "$work"
@@ -87,30 +99,150 @@ echo "timescale failover: $first is primary, $other streams from it (etcd and Pa
 # for both (Patroni's /sync answers 200 on that standby).
 is_sync() { [ "$(psql_on "$first" -c "SELECT sync_state FROM pg_stat_replication" 2>/dev/null)" = sync ] && api "$other" sync; }
 wait_for "$other to be the synchronous standby" 60 is_sync
-psql_on "$first" -c "CREATE EXTENSION IF NOT EXISTS timescaledb" -c "CREATE TABLE fixes (ts timestamptz NOT NULL, n int)" \
-  -c "SELECT create_hypertable('fixes', 'ts')" >/dev/null
-for i in $(seq 1 50); do echo "INSERT INTO fixes VALUES (now(), $i);"; done | psql_on "$first" >/dev/null
-echo "timescale failover: $other is the synchronous standby; 50 rows committed on $first"
+services_scenario() {
+  local svc=$SERVICES_IMAGE url lb_cfg
+  # The role, database and extensions, as the node's cloud-init makes them on the primary.
+  psql_on "$first" -c "CREATE ROLE majid LOGIN PASSWORD 'check-majid'" -c "CREATE DATABASE majid OWNER majid" >/dev/null
+  psql_on "$first" -d majid -c "CREATE EXTENSION IF NOT EXISTS timescaledb" -c "CREATE EXTENSION IF NOT EXISTS postgis" >/dev/null
+  # The load balancer: a stand-in for the AWS one, with its health check (HTTPS to
+  # Patroni's /primary every 10 s, two failures down, two passes up) and its
+  # connection termination on a node that goes unhealthy.
+  lb_cfg=$work/haproxy.cfg
+  cat > "$lb_cfg" <<CFG
+global
+  log stdout format raw local0
+resolvers docker
+  nameserver dns 127.0.0.11:53
+  hold valid 1s
+defaults
+  mode tcp
+  log global
+  timeout connect 3s
+  timeout client 1h
+  timeout server 1h
+  default-server inter 10s fall 2 rise 2 on-marked-down shutdown-sessions resolvers docker init-addr libc,none
+frontend primary
+  bind :5432
+  default_backend primary
+backend primary
+  option httpchk GET /primary
+  http-check expect status 200
+  server timescale-1 timescale-1.$Z:5432 check port 8008 check-ssl verify required ca-file /certs/ca.crt verifyhost timescale-1.$Z
+  server timescale-2 timescale-2.$Z:5432 check port 8008 check-ssl verify required ca-file /certs/ca.crt verifyhost timescale-2.$Z
+CFG
+  docker run -d --name majid-tsfail-lb --network "$NET" --network-alias "timescale.$Z" \
+    -v "$lb_cfg:/usr/local/etc/haproxy/haproxy.cfg:ro" -v "$work/ca.crt:/certs/ca.crt:ro" "$HAPROXY" >/dev/null
+  docker run -d --name majid-tsfail-redpanda --network "$NET" "$REDPANDA" redpanda start --mode=dev-container --smp=1 --memory=1G \
+    --overprovisioned --kafka-addr=0.0.0.0:9092 --advertise-kafka-addr=majid-tsfail-redpanda:9092 \
+    --schema-registry-addr=0.0.0.0:8081 --set redpanda.auto_create_topics_enabled=false --set redpanda.write_caching_default=false >/dev/null
+  url="postgres://majid:check-majid@timescale.$Z:5432/majid?sslmode=verify-full"
+  env_args=(-e "DATABASE_URL=$url" -e NODE_EXTRA_CA_CERTS=/certs/ca.crt -e KAFKA_BROKERS=majid-tsfail-redpanda:9092
+    -e SCHEMA_REGISTRY_URL=http://majid-tsfail-redpanda:8081 -e LOG_LEVEL=warn -v "$work/ca.crt:/certs/ca.crt:ro")
+  through_lb() { docker run --rm --network "$NET" "${env_args[@]}" "$svc" "$@" >/dev/null 2>&1; }
+  ready() { through_lb packages/db/src/cli/migrate.ts; }
+  wait_for "the load balancer to reach the primary and the migrations to run" 60 ready
+  for step in packages/kafka/src/cli/create-topics.ts packages/kafka/src/cli/register-schemas.ts; do
+    s() { through_lb "$step"; }
+    wait_for "$step" 60 s
+  done
+  # Restarted when they exit, as Kubernetes restarts a crashed pod.
+  docker run -d --name majid-tsfail-writer --network "$NET" --restart on-failure "${env_args[@]}" "$svc" services/telemetry-writer/src/main.ts >/dev/null
+  docker run -d --name majid-tsfail-gateway --network "$NET" --restart on-failure -p 127.0.0.1:18480:8080 "${env_args[@]}" \
+    "$svc" services/ingest-gateway/src/main.ts >/dev/null
+  gw_ready() { curl -fsS -o /dev/null --noproxy 127.0.0.1 http://127.0.0.1:18480/readyz; }
+  wait_for "the gateway" 60 gw_ready
+  echo "timescale failover: load balancer, broker, gateway and writer up; DATABASE_URL is timescale.$Z with sslmode=verify-full"
 
-# The primary goes away at once.
-docker kill "majid-tsfail-$first" >/dev/null
-killed=$(date +%s)
-promoted() { api "$other" primary; }
-wait_for "$other to be promoted" 60 promoted
-echo "timescale failover: $first killed; Patroni promoted $other after $(($(date +%s) - killed)) s"
-# Patroni reaches its own node only over the Unix socket: a TLS attempt to localhost
-# fails the certificate's name check and, for the replication connection, stops
-# the standby from proving it is the healthiest node, so it is never promoted.
-if grep -q 'does not match host name "localhost"' <<<"$(docker logs "majid-tsfail-$other" 2>&1)"; then
-  echo "timescale failover: Patroni on $other tried TLS to localhost"; exit 1
-fi
-rows=$(psql_on "$other" -c "SELECT count(*) FROM fixes")
-[ "$rows" = 50 ] || { echo "timescale failover: $rows of 50 acknowledged rows on the new primary"; exit 1; }
-psql_on "$other" -c "INSERT INTO fixes VALUES (now(), 51)" >/dev/null
-echo "timescale failover: all 50 acknowledged rows are on $other, which takes writes"
+  # A van reporting every 100 ms through the gateway: 15 s before the kill, and on
+  # through the failover. Each fix the gateway accepts (202) is noted.
+  local base accepted=$work/accepted sent=0
+  base=$(date -u +%s)
+  : > "$accepted"
+  send() {
+    local n=$1 ts code
+    ts=$(date -u -d "@$((base + n))" +%Y-%m-%dT%H:%M:%SZ)
+    code=$(curl -s -o /dev/null -w '%{http_code}' --noproxy 127.0.0.1 -m 5 -X POST http://127.0.0.1:18480/v1/telemetry \
+      -H 'content-type: application/json' \
+      -d "{\"source\":\"failover-check\",\"external_id\":\"van-fo\",\"asset_type\":\"vehicle\",\"ts\":\"$ts\",\"lat\":47.37,\"lon\":8.54}" || true)
+    [ "$code" = 202 ] && echo "$ts" >> "$accepted"
+    return 0
+  }
+  while [ $sent -lt 150 ]; do send $sent; sent=$((sent + 1)); sleep 0.1; done
+  stored() { psql_on "$1" -d majid -c "SELECT count(*) FROM telemetry t JOIN assets a ON a.id = t.asset_id WHERE a.source = 'failover-check'" 2>/dev/null; }
+  local before
+  before=$(wc -l < "$accepted")
+  caught_up() { [ "$(stored "$first")" = "$before" ]; }
+  wait_for "the writer to store the first $before fixes" 30 caught_up
+  echo "timescale failover: $before fixes accepted and stored through the load balancer on $first"
+
+  docker kill "majid-tsfail-$first" >/dev/null
+  killed=$(date +%s)
+  # What a client of the load balancer sees, as DATABASE_URL does.
+  via_lb() {
+    docker run --rm --network "$NET" -e PGPASSWORD=check-majid -v "$work/ca.crt:/ca.crt:ro" --entrypoint psql "$IMAGE" \
+      "host=timescale.$Z dbname=majid user=majid sslmode=verify-full sslrootcert=/ca.crt connect_timeout=2" -tAc "$1" 2>/dev/null || true
+  }
+  # Keep sending through the failover, until 30 s after the load balancer moved.
+  local moved=""
+  while :; do
+    send $sent; sent=$((sent + 1)); sleep 0.1
+    if [ -z "$moved" ] && api "$other" primary && [ "$(via_lb "SELECT pg_is_in_recovery()")" = f ]; then
+      moved=$(date +%s)
+      echo "timescale failover: $first killed; Patroni promoted $other and the load balancer sent 5432 to it after $((moved - killed)) s"
+    fi
+    [ -n "$moved" ] && [ $(($(date +%s) - moved)) -ge 30 ] && break
+    [ $(($(date +%s) - killed)) -ge 150 ] && { echo "timescale failover: the load balancer never reached a new primary"; docker logs --tail 20 majid-tsfail-lb; exit 1; }
+  done
+  local total
+  total=$(wc -l < "$accepted")
+  all_stored() { [ "$(stored "$other")" = "$total" ]; }
+  if ! (for _ in $(seq 1 45); do all_stored && exit 0; sleep 2; done; exit 1); then
+    echo "timescale failover: $(stored "$other") of $total accepted fixes stored on $other"
+    docker logs --tail 30 majid-tsfail-writer 2>&1
+    exit 1
+  fi
+  local restarts refused
+  # The services ride the failover out without crashing (a restart would hide a
+  # service that stops working until something restarts it).
+  restarts=$(($(docker inspect -f '{{.RestartCount}}' majid-tsfail-writer) + $(docker inspect -f '{{.RestartCount}}' majid-tsfail-gateway)))
+  [ "$restarts" = 0 ] || { echo "timescale failover: the gateway or writer crashed during the failover ($restarts restarts)"; docker logs --tail 30 majid-tsfail-writer 2>&1; exit 1; }
+  refused=$((sent - total))
+  echo "timescale failover: all $total fixes the gateway accepted are stored on $other ($refused of $sent refused; neither service restarted)"
+  total_fixes=$total
+}
+
+plain_scenario() {
+  psql_on "$first" -c "CREATE EXTENSION IF NOT EXISTS timescaledb" -c "CREATE TABLE fixes (ts timestamptz NOT NULL, n int)" \
+    -c "SELECT create_hypertable('fixes', 'ts')" >/dev/null
+  for i in $(seq 1 50); do echo "INSERT INTO fixes VALUES (now(), $i);"; done | psql_on "$first" >/dev/null
+  echo "timescale failover: $other is the synchronous standby; 50 rows committed on $first"
+
+  # The primary goes away at once.
+  docker kill "majid-tsfail-$first" >/dev/null
+  killed=$(date +%s)
+  promoted() { api "$other" primary; }
+  wait_for "$other to be promoted" 60 promoted
+  echo "timescale failover: $first killed; Patroni promoted $other after $(($(date +%s) - killed)) s"
+  # Patroni reaches its own node only over the Unix socket: a TLS attempt to localhost
+  # fails the certificate's name check and, for the replication connection, stops
+  # the standby from proving it is the healthiest node, so it is never promoted.
+  if grep -q 'does not match host name "localhost"' <<<"$(docker logs "majid-tsfail-$other" 2>&1)"; then
+    echo "timescale failover: Patroni on $other tried TLS to localhost"; exit 1
+  fi
+  rows=$(psql_on "$other" -c "SELECT count(*) FROM fixes")
+  [ "$rows" = 50 ] || { echo "timescale failover: $rows of 50 acknowledged rows on the new primary"; exit 1; }
+  psql_on "$other" -c "INSERT INTO fixes VALUES (now(), 51)" >/dev/null
+  echo "timescale failover: all 50 acknowledged rows are on $other, which takes writes"
+}
+
+if [ -n "${SERVICES_IMAGE:-}" ]; then services_scenario; else plain_scenario; fi
 
 # The old primary comes back and follows the new one (pg_rewind if it had diverged).
 docker start "majid-tsfail-$first" >/dev/null
-rejoined() { api "$first" replica && [ "$(psql_on "$first" -c "SELECT count(*) FROM fixes" 2>/dev/null)" = 51 ]; }
+if [ -n "${SERVICES_IMAGE:-}" ]; then
+  rejoined() { api "$first" replica && [ "$(stored "$first")" = "$total_fixes" ]; }
+else
+  rejoined() { api "$first" replica && [ "$(psql_on "$first" -c "SELECT count(*) FROM fixes" 2>/dev/null)" = 51 ]; }
+fi
 wait_for "$first to rejoin as a standby" 90 rejoined
 echo "timescale failover: $first rejoined as a standby with every row"

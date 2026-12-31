@@ -254,6 +254,30 @@ applied).
   failover would wait for a person.
 - **Recovery time** is about the lock's 30 seconds plus up to 20 seconds for the load
   balancer's health checks. Writes in that window fail and are retried.
+- **With the services running** (2026-12-31): `make terraform-timescale-services-check`
+  (CI's `deploy` job, after the images are built) puts the platform on the same
+  containers. A TCP load balancer stands in for the AWS one: the same health check
+  (Patroni's `/primary` every 10 s, two failures down, two passes up) and connections
+  cut on a node that goes unhealthy. The gateway and writer connect as in AWS
+  (`timescale.<zone>`, `sslmode=verify-full`). A van reports every 100 ms through
+  the gateway while the primary is killed. In local runs the load balancer reached
+  the new primary 37 to 48 seconds after the kill, every fix the gateway accepted
+  (about 520) was stored, and neither service restarted. The check fails if either
+  restarts, since a restart can hide a service that stopped working. It found three
+  faults, now fixed:
+  - **Every service crashed** when an idle database connection dropped: the
+    connection pool's error event had no listener. `createPool` now notes it and
+    the pool opens a new connection.
+  - **A consumer could stop for good while its process stayed up.** kafkajs doesn't
+    restart a consumer after an error it doesn't recognise, such as a database
+    error thrown from the handler. The writer now waits out a database outage
+    inside the batch, heartbeating so it keeps its partitions and committing
+    nothing until the batch is stored. Every consumer service (writer, state
+    mirror, analytics sink, position cache, alert engine) now ends its process if
+    its consumer stops for good, so it is restarted.
+  - **A new connection could wait forever** when it landed on the node that had
+    just gone. Connections now give up after `DATABASE_CONNECT_TIMEOUT_MS` (10 s)
+    and use TCP keepalive.
 
 ## Update, 2026-12-30: Vault run for real on kind
 

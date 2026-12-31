@@ -1,4 +1,4 @@
-import { Kafka, logLevel, type KafkaConfig, type Producer } from "kafkajs";
+import { Kafka, logLevel, type Consumer, type ConsumerCrashEvent, type KafkaConfig, type Producer } from "kafkajs";
 import { DevTopicConfig, Topics, type TopicName, type TopicSettings } from "@majid/contracts";
 import { regionalTopics } from "bayt-al-hikma/failover";
 
@@ -133,3 +133,26 @@ export async function ensureTopics(
   }
 }
 export * from "./schema.ts";
+
+/**
+ * Ends the process when a consumer crashes for good. kafkajs restarts a consumer
+ * after a retriable error, but on any other (an error thrown from the handler that
+ * it doesn't recognise, say) it disconnects and stays down while the process
+ * lives on, consuming nothing. Exiting lets the orchestrator (Kubernetes, Docker's
+ * restart policy) start it again, and it resumes from the last committed offset.
+ */
+export function exitOnConsumerCrash(
+  consumer: Consumer,
+  service: string,
+  log?: { error(obj: object, msg?: string): void },
+  exit: (code: number) => void = (code) => process.exit(code),
+): void {
+  consumer.on(consumer.events.CRASH, (e: ConsumerCrashEvent) => {
+    const { error, restart } = e.payload as { error: Error; restart: boolean };
+    if (restart) return;
+    const line = { service, err: error?.message ?? String(error) };
+    if (log) log.error(line, "kafka consumer stopped for good; exiting so it is restarted");
+    else process.stderr.write(`${JSON.stringify({ level: 50, msg: "kafka consumer stopped for good; exiting so it is restarted", ...line })}\n`);
+    exit(1);
+  });
+}

@@ -23,6 +23,7 @@ const kafka = createKafka("state-mirror");
 await ensureTopics(kafka);
 // Applied here without publishing again: only what this region's own clients change goes out.
 const mirror = new StateMirror({
+  exitOnCrash: true,
   kafka,
   region: region?.region ?? "",
   sync: new PgEdgeSync(pool),

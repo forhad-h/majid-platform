@@ -1,5 +1,6 @@
 import { decodeTelemetryMessage, Topics } from "@majid/contracts";
 import { telemetryTopics, type Consumer, type Kafka, type KafkaMessage } from "@majid/kafka";
+import { exitOnConsumerCrash } from "@majid/kafka";
 import { fixFromEvent, newestPerAsset, type PositionCache, type PositionFix } from "@majid/positions";
 
 export interface UpdaterStats {
@@ -12,6 +13,8 @@ export interface UpdaterStats {
 }
 
 export interface PositionCacheUpdaterOptions {
+  /** End the process if the consumer stops for good (services set it; tests don't). */
+  exitOnCrash?: boolean;
   kafka: Kafka;
   cache: PositionCache;
   groupId: string;
@@ -52,6 +55,7 @@ export class PositionCacheUpdater {
 
   async start(): Promise<void> {
     await this.consumer.connect();
+    if (this.opts.exitOnCrash) exitOnConsumerCrash(this.consumer, "position-cache");
     await this.consumer.subscribe({ topics: telemetryTopics(), fromBeginning: this.opts.fromBeginning ?? false });
     await this.consumer.run({
       partitionsConsumedConcurrently: this.opts.partitionsConsumedConcurrently ?? 1,

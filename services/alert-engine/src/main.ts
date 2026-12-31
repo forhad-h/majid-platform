@@ -10,6 +10,7 @@ const log = serviceLogger("alert-engine");
 const config = loadConfig();
 const pool = createPool(undefined, 4);
 const engine = new AlertEngine({
+  exitOnCrash: true,
   kafka: createKafka("alert-engine"),
   store: new PgGeofenceStore(pool),
   groupId: config.groupId,
