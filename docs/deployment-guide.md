@@ -13,7 +13,7 @@ the test of this guide.
 | What | Why | Where it is used |
 | --- | --- | --- |
 | An AWS account and an S3 bucket for Terraform state | the network, EKS, MSK and ElastiCache | `deploy/terraform/aws` |
-| A container registry (GHCR by default) | the two images | `deploy/kustomize/overlays/prod/values.yaml` |
+| A container registry (GHCR by default) | the two images, published scanned and signed by `.github/workflows/images.yml` (run by hand with the version) | `deploy/kustomize/overlays/prod/values.yaml` |
 | TimescaleDB (managed, such as Timescale Cloud, or self-run) with PostGIS and h3 | positions and history | `DATABASE_URL` |
 | ClickHouse (managed or self-run) | 400-day analytics | `CLICKHOUSE_URL` |
 | A schema registry (Redpanda's, Confluent's or Apicurio) | v2 Protobuf telemetry | `SCHEMA_REGISTRY_URL` |
@@ -171,4 +171,4 @@ mirror.
 
 - The schema registry and EMQX in Terraform (TimescaleDB, ClickHouse and Vault are in it).
 - A health-checked DNS record (Route 53 failover) for clients that can't fail over themselves.
-- Outbound network policies, and an image signing and scanning step.
+- Checking image signatures in the cluster (CI scans and signs the images).

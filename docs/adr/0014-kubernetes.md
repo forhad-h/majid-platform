@@ -351,3 +351,23 @@ TimescaleDB user of its own from Vault's database secrets engine
   No service restarts on its way up. The writer moves to a new user and restarts once, its old user is dropped, and fixes
   still go in. On kind `majid` is a superuser, so `vault` is one too; in AWS it is not.
 
+
+## Update 2027-01-02: scanned, signed images
+
+Every CI run scans both images with Trivy (`scripts/image-scan.sh`) and fails on a
+HIGH or CRITICAL vulnerability that a fixed package exists for; those with no fix
+yet are listed, and reviewed exceptions go in `.trivyignore` with a reason and a
+date. It also writes each image's CycloneDX SBOM. The first scan found the base
+images behind on security updates and most of the services image's findings in
+npm's own bundled packages, which nothing runs: the runtime stages now apply the
+distribution's updates and the services image drops npm and corepack.
+
+The same job pushes both images to a registry of its own on localhost, signs each
+by digest and attests its SBOM with Sigstore's keyless signing (a short-lived
+certificate for the workflow run through GitHub's OIDC, so there is no key to
+keep), then verifies as a deploy would: signed by this repository's workflows, a
+signature checked against another repository's identity refused, and an image
+nobody signed refused (`scripts/image-sign.sh`). `.github/workflows/images.yml`,
+run by hand for a release, does the same against GHCR with the version the prod
+overlay names. Checking signatures inside the cluster (an admission policy that
+runs only images signed this way) is not set up yet.
