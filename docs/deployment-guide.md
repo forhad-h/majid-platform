@@ -113,10 +113,18 @@ Each region is its own stack from `deploy/terraform/aws`, with its own state, an
    region's private zone (`<environment>.internal`) answers in the other regions'
    VPCs. Its `mirror_sources` output gives each region's MirrorMaker 2 the other
    regions' Kafka bootstrap brokers, and `region_names` gives the order.
-3. Put each region's schema registry behind an internal load balancer (a
-   Service in the data namespace with
-   `service.beta.kubernetes.io/aws-load-balancer-scheme: internal`). Then list
-   them all, in the agreed order, in every release's `region.schemaRegistries`.
+3. Open each region's schema registry to the other regions with the chart's
+   `crossRegionRegistry`: an internal NLB (AWS Load Balancer Controller) that
+   accepts only the other regions' ranges (`from`, the region's `peer_cidrs`),
+   and a network policy on the registry pods that does the same, with the
+   callers' addresses kept. `healthCheckFrom` lets the NLB's health checks in
+   (the region's private subnets); `selector` and `namespace` name the registry
+   when it runs outside the release. Example:
+   `deploy/helm/majid/values-region-example.yaml`. Then list every region's
+   registry address, in the agreed order, in every release's
+   `region.schemaRegistries`. The kind demo checks the same Service from outside
+   the cluster: a caller in the allowed range reads the subjects, one outside it
+   gets nothing.
 4. Repeat steps 2 to 5 per region (one EKS cluster, MSK and Redis each), then for
    each region's release:
    - Set `region.name` and `region.all` (the same list everywhere).

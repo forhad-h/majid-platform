@@ -4,6 +4,16 @@
 # Each region's cluster gets the same file with its own region.name and its own
 # external stores. The broker addresses are placeholders until real clusters exist.
 # The properties come from mirrorMaker2Properties in bayt-al-hikma/failover.
+# This region's registry for eu and ap: an internal NLB open to their VPCs only
+# (prod-eu and prod-ap tfvars), its health checks from us's private subnets. The
+# registry runs in the data namespace (external.schemaRegistryUrl in the prod
+# overlay), so the Service and its network policy go there.
+crossRegionRegistry:
+  enabled: true
+  from: [10.41.0.0/16, 10.43.0.0/16]
+  healthCheckFrom: [10.42.128.0/20, 10.42.144.0/20, 10.42.160.0/20]
+  selector: { app.kubernetes.io/name: schema-registry }
+  namespace: data
 region:
   name: us
   all: [eu, us, ap]
