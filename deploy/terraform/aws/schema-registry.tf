@@ -1,4 +1,4 @@
-# This region's schema registry (ADR 0016, update of 2027-01-02): Redpanda's, on
+# This region's schema registry (ADR 0016, update of 2027-01-01): Redpanda's, on
 # three Redpanda nodes of its own in the data namespace (deploy/helm/schema-registry),
 # which the services reach at http://schema-registry.data.svc:8081 (the prod
 # overlay's external.schemaRegistryUrl) and the other regions through the majid

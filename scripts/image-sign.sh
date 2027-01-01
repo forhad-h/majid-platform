@@ -3,7 +3,7 @@
 # SBOM with Sigstore's keyless signing (a short-lived certificate for the GitHub
 # Actions workflow, no key to keep), then verifies both as a deploy would: the
 # signature and the SBOM must come from this repository's workflows (ADR 0014,
-# update of 2027-01-02). CI runs it against a registry of its own on localhost;
+# update of 2027-01-01). CI runs it against a registry of its own on localhost;
 # .github/workflows/images.yml against GHCR.
 #
 #   REGISTRY=localhost:5000 TAG=ci scripts/image-sign.sh majid-services:ci majid-web:ci

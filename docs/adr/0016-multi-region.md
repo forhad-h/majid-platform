@@ -194,7 +194,7 @@ handful of regions a fleet like this needs; dozens would call for Transit
 Gateways. `terraform test` plans five regions from the first, a middle and the
 last region's side with a mocked provider. Nothing is applied.
 
-## Update 2027-01-02: the production schema registry
+## Update 2027-01-01: the production schema registry
 
 Nothing installed the registry each region's services and state mirror use, so
 `deploy/terraform/aws` now installs one in the data namespace from
@@ -217,7 +217,7 @@ two diverged histories settling on the same three versions; then, with one node
 gone, every subject holds the same ids and a new schema still registers. A pod of
 the majid namespace reaches the registry, one of another namespace doesn't.
 
-## Update 2027-01-02: one public name for the gateway
+## Update 2027-01-01: one public name for the gateway
 
 Devices with `EDGE_GATEWAY_URLS` switch regions themselves; others know one
 address. `deploy/terraform/regions` can now give the gateway one public name

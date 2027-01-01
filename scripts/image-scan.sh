@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Scans the platform's images for known vulnerabilities and writes their SBOMs
-# (ADR 0014, update of 2027-01-02). Fails when an image has a HIGH or CRITICAL
+# (ADR 0014, update of 2027-01-01). Fails when an image has a HIGH or CRITICAL
 # vulnerability that a fixed package version exists for; ones with no fix yet are
 # listed, not failed. Reviewed exceptions go in .trivyignore, each with a reason
 # and a date to look again.

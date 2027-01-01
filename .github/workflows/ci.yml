@@ -146,7 +146,7 @@ jobs:
     # The images CI builds have no HIGH or CRITICAL vulnerability with a fix
     # available, each has an SBOM, and each is pushed to a registry of the job's
     # own, signed by digest and its SBOM attested with Sigstore's keyless signing,
-    # then verified as a deploy would (ADR 0014, update of 2027-01-02).
+    # then verified as a deploy would (ADR 0014, update of 2027-01-01).
     # .github/workflows/images.yml does the same against GHCR for a release.
     name: Images (vulnerability scan, SBOM, signed and verified)
     runs-on: ubuntu-latest

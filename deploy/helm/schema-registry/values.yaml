@@ -1,4 +1,4 @@
-# One region's schema registry (ADR 0016, update of 2027-01-02): Redpanda's
+# One region's schema registry (ADR 0016, update of 2027-01-01): Redpanda's
 # registry, the one the platform is built and tested against (ids per region,
 # explicit ids on import, soft then permanent deletes), on three Redpanda nodes of
 # their own that hold only the `_schemas` topic, three copies of it. The majid

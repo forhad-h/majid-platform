@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # The production schema registry (deploy/helm/schema-registry, ADR 0016 update of
-# 2027-01-02) on the kind cluster from scripts/kind-demo.sh, in the data namespace
+# 2027-01-01) on the kind cluster from scripts/kind-demo.sh, in the data namespace
 # as deploy/terraform/aws installs it. Checks:
 #   - three Redpanda nodes form one cluster, the registry's topic has three copies
 #     and writes are acknowledged only once on disk (not developer mode);
