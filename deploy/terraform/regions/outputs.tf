@@ -31,3 +31,13 @@ output "routes" {
 output "zone_associations" {
   value = { for k, z in aws_route53_zone_association.zone : k => "${z.zone_id} ${z.vpc_id}" }
 }
+
+output "gateway_dns" {
+  description = "This region's answer for the gateway's public name, with its health check (null without public_dns)."
+  value = var.public_dns == null ? null : {
+    name            = aws_route53_record.gateway[0].name
+    answers_with    = aws_route53_record.gateway[0].records
+    latency_region  = local.me.region
+    health_check_on = "http://${aws_route53_health_check.gateway[0].fqdn}:${aws_route53_health_check.gateway[0].port}${aws_route53_health_check.gateway[0].resource_path}"
+  }
+}

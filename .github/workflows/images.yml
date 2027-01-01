@@ -1,7 +1,7 @@
 # Publishes the two images for a release: built, scanned (no HIGH or CRITICAL
 # vulnerability with a fix available), pushed to GHCR, signed by digest and their
 # SBOMs attested with Sigstore's keyless signing, then verified (ADR 0014, update
-# of 2027-01-02). Run by hand (Actions > Images > Run workflow) with the version
+# of 2027-01-01). Run by hand (Actions > Images > Run workflow) with the version
 # the prod overlay names (deploy/kustomize/overlays/prod/values.yaml, image.tag).
 # Verify before a deploy:
 #   cosign verify ghcr.io/forhad-h/majid-services@<digest> \

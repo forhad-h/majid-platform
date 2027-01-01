@@ -189,7 +189,8 @@ secrets:
     # Any extra vault.hashicorp.com annotations.
     annotations: {}
 
-# One Deployment per service; `port` also makes a Service.
+# One Deployment per service; `port` also makes a Service (`serviceType` and
+# `serviceAnnotations` to change it, e.g. a LoadBalancer for devices).
 services:
   ingest-gateway:
     enabled: true
@@ -197,6 +198,12 @@ services:
     main: services/ingest-gateway/src/main.ts
     port: 8080
     health: /readyz
+    # A plain HTTP port with only /healthz and /readyz, beside the mTLS listener:
+    # for the probes, and for Route 53's health checks, which take a region out of
+    # the gateway's DNS name while it can't publish (deploy/terraform/regions,
+    # public_dns). Empty: probes use the main port.
+    healthPort: null
+    healthPortEnv: GATEWAY_HEALTH_PORT
     env: {}
   telemetry-writer:
     enabled: true

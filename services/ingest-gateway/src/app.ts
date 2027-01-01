@@ -129,17 +129,34 @@ const eventsCounter = lazyCounter("@majid/ingest-gateway", "majid.gateway.events
   description: "Telemetry events by outcome (accepted, rejected, unavailable)",
 });
 
+/** /healthz (the process is up) and /readyz (it can publish: 503 while Kafka is gone). */
+function addHealthRoutes(app: FastifyInstance, opts: Pick<GatewayOptions, "isReady" | "region">) {
+  app.get("/healthz", async () => ({ status: "ok" }));
+  app.get("/readyz", async (_req, reply) => {
+    const ready = opts.isReady?.() ?? true;
+    return reply.code(ready ? 200 : 503).send({ status: ready ? "ready" : "kafka unavailable", ...(opts.region ? { region: opts.region } : {}) });
+  });
+}
+
+/**
+ * The same /healthz and /readyz on a plain HTTP port of their own, for checkers
+ * that can't present a device certificate to the mTLS listener: Route 53's health
+ * checks, which take a region out of DNS while its gateway can't publish
+ * (deploy/terraform/regions, public_dns). It serves nothing else.
+ */
+export function buildHealthServer(opts: Pick<GatewayOptions, "isReady" | "region">): FastifyInstance {
+  const app = Fastify({ logger: false });
+  addHealthRoutes(app, opts);
+  return app;
+}
+
 export function buildGateway(opts: GatewayOptions): FastifyInstance {
   const app = Fastify({ ...(opts.https ?? {}), ...fastifyLogging(opts.logger), bodyLimit: 2 * 1024 * 1024 });
   const maxBatch = opts.maxBatch ?? 1000;
   const encode = opts.encode ?? encodeTelemetryMessage;
   instrumentFastify(app, "@majid/ingest-gateway");
 
-  app.get("/healthz", async () => ({ status: "ok" }));
-  app.get("/readyz", async (_req, reply) => {
-    const ready = opts.isReady?.() ?? true;
-    return reply.code(ready ? 200 : 503).send({ status: ready ? "ready" : "kafka unavailable", ...(opts.region ? { region: opts.region } : {}) });
-  });
+  addHealthRoutes(app, opts);
 
   // Imported once per public key; a registry change brings a new key string.
   type VerifyKey = Awaited<ReturnType<typeof importVerifyKey>>;

@@ -12,3 +12,11 @@ regions = [
   { name = "us", region = "us-east-1", state = { bucket = "REPLACE_WITH_STATE_BUCKET", key = "majid/prod-us.tfstate", region = "eu-central-1" } },
   { name = "ap", region = "ap-southeast-1", state = { bucket = "REPLACE_WITH_STATE_BUCKET", key = "majid/prod-ap.tfstate", region = "eu-central-1" } },
 ]
+# The gateway's one public name, once each region's gateway load balancer exists
+# (the chart's services.ingest-gateway.healthPort exposed on it):
+# public_dns = {
+#   zone_id     = "REPLACE_WITH_PUBLIC_ZONE_ID"
+#   name        = "ingest.example.com"
+#   health_port = 9080
+#   endpoints   = { eu = "REPLACE.elb.eu-central-1.amazonaws.com", us = "REPLACE.elb.us-east-1.amazonaws.com", ap = "REPLACE.elb.ap-southeast-1.amazonaws.com" }
+# }

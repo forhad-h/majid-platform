@@ -65,19 +65,29 @@ spec:
                   key: {{ $key }}
             {{- end }}
             {{- end }}
+            {{- if $svc.healthPort }}
+            - name: {{ $svc.healthPortEnv | default "HEALTH_PORT" }}
+              value: {{ $svc.healthPort | quote }}
+            {{- end }}
           {{- if $svc.port }}
+          {{- /* With healthPort, the probes use that plain HTTP port (the main one may be mTLS). */}}
+          {{- $probePort := ternary "health" "http" (not (empty $svc.healthPort)) }}
           ports:
             - name: http
               containerPort: {{ $svc.port }}
+            {{- if $svc.healthPort }}
+            - name: health
+              containerPort: {{ $svc.healthPort }}
+            {{- end }}
           readinessProbe:
             httpGet:
               path: {{ $svc.health | default "/healthz" }}
-              port: http
+              port: {{ $probePort }}
             periodSeconds: 5
           livenessProbe:
             httpGet:
               path: /healthz
-              port: http
+              port: {{ $probePort }}
             initialDelaySeconds: 30
             periodSeconds: 10
           {{- end }}
@@ -93,7 +103,11 @@ metadata:
   labels:
     {{- include "majid.labels" $root | nindent 4 }}
     app.kubernetes.io/name: {{ $name }}
+  {{- with $svc.serviceAnnotations }}
+  annotations: {{- toYaml . | nindent 4 }}
+  {{- end }}
 spec:
+  type: {{ $svc.serviceType | default "ClusterIP" }}
   selector:
     app.kubernetes.io/instance: {{ $root.Release.Name }}
     app.kubernetes.io/name: {{ $name }}
@@ -101,6 +115,11 @@ spec:
     - name: http
       port: {{ $svc.port }}
       targetPort: http
+    {{- if $svc.healthPort }}
+    - name: health
+      port: {{ $svc.healthPort }}
+      targetPort: health
+    {{- end }}
 {{- end }}
 {{- end }}
 {{- end }}

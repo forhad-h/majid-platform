@@ -31,7 +31,7 @@ spec:
 {{- $public := list }}
 {{- range $name, $svc := .Values.services }}
 {{- if and $svc.enabled $svc.port (not $svc.internal) }}
-{{- $public = append $public (dict "name" $name "port" $svc.port) }}
+{{- $public = append $public (dict "name" $name "port" $svc.port "healthPort" $svc.healthPort) }}
 {{- end }}
 {{- end }}
 {{- if .Values.web.enabled }}
@@ -53,6 +53,10 @@ spec:
   ingress:
     - ports:
         - port: {{ $p.port }}
+        {{- if $p.healthPort }}
+        # Its plain health port (/healthz and /readyz only), for Route 53's checks.
+        - port: {{ $p.healthPort }}
+        {{- end }}
       {{- with $root.Values.networkPolicy.publicFrom }}
       from: {{- toYaml . | nindent 8 }}
       {{- end }}

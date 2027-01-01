@@ -167,3 +167,57 @@ run "overlapping_ranges_refused" {
   }
   expect_failures = [terraform_data.address_ranges]
 }
+
+run "no_public_name_by_default" {
+  command = plan
+
+  assert {
+    condition     = length(aws_route53_record.gateway) == 0 && length(aws_route53_health_check.gateway) == 0 && output.gateway_dns == null
+    error_message = "without public_dns there is no record or health check"
+  }
+}
+
+run "public_name_answered_by_healthy_nearest_region" {
+  command = plan
+  variables {
+    public_dns = {
+      zone_id     = "ZPUBLIC"
+      name        = "ingest.example.com"
+      health_port = 9080
+      endpoints = {
+        eu = "gw-eu.elb.eu-central-1.amazonaws.com", us = "gw-us.elb.us-east-1.amazonaws.com", ap = "gw-ap.elb.ap-southeast-1.amazonaws.com",
+        sa = "gw-sa.elb.sa-east-1.amazonaws.com", me = "gw-me.elb.me-central-1.amazonaws.com"
+      }
+    }
+  }
+
+  assert {
+    condition     = aws_route53_record.gateway[0].set_identifier == "ap" && aws_route53_record.gateway[0].latency_routing_policy[0].region == "ap-southeast-1"
+    error_message = "ap's record should be its own latency record for ap-southeast-1"
+  }
+  assert {
+    condition     = aws_route53_record.gateway[0].records == toset(["gw-ap.elb.ap-southeast-1.amazonaws.com"]) && aws_route53_record.gateway[0].ttl == 30
+    error_message = "ap's record should answer with ap's gateway, briefly cached"
+  }
+  assert {
+    condition     = output.gateway_dns.health_check_on == "http://gw-ap.elb.ap-southeast-1.amazonaws.com:9080/readyz"
+    error_message = "the health check should ask ap's gateway /readyz on the health port"
+  }
+  assert {
+    condition     = aws_route53_health_check.gateway[0].failure_threshold == 3 && aws_route53_health_check.gateway[0].request_interval == 10
+    error_message = "a region should drop out after three failed checks, 10 s apart"
+  }
+}
+
+run "public_name_needs_every_region" {
+  command = plan
+  variables {
+    public_dns = {
+      zone_id     = "ZPUBLIC"
+      name        = "ingest.example.com"
+      health_port = 9080
+      endpoints   = { eu = "gw-eu.example", ap = "gw-ap.example" }
+    }
+  }
+  expect_failures = [var.public_dns]
+}

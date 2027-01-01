@@ -352,7 +352,7 @@ TimescaleDB user of its own from Vault's database secrets engine
   still go in. On kind `majid` is a superuser, so `vault` is one too; in AWS it is not.
 
 
-## Update 2027-01-02: scanned, signed images
+## Update 2027-01-01: scanned, signed images
 
 Every CI run scans both images with Trivy (`scripts/image-scan.sh`) and fails on a
 HIGH or CRITICAL vulnerability that a fixed package exists for; those with no fix
