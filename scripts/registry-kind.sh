@@ -52,20 +52,25 @@ dev=$(kubectl -n "$NS" exec schema-registry-0 -c redpanda -- sh -c "grep -c 'dev
 [[ "$dev" == "0" ]] || fail "the nodes run in developer mode"
 ok "one cluster of 3 nodes, _schemas with 3 copies, acknowledged only once on disk"
 
-kubectl -n "$NS" port-forward svc/schema-registry 18181:8081 >/dev/null 2>&1 &
-pf=$!
-trap 'kill $pf 2>/dev/null || true' EXIT
-for _ in $(seq 1 20); do curl -fsS --noproxy localhost localhost:18181/subjects >/dev/null 2>&1 && break; sleep 1; done
-node --import tsx scripts/registry-check.ts before http://localhost:18181 "$WORK/state.json" || fail "the platform's registry calls"
+URL=http://127.0.0.1:18181
+pf=""
+forward() { # (re)starts the port-forward to the registry Service and waits for it to answer
+  [[ -n "$pf" ]] && kill "$pf" 2>/dev/null || true
+  kubectl -n "$NS" port-forward svc/schema-registry 18181:8081 >"$WORK/port-forward.log" 2>&1 &
+  pf=$!
+  for _ in $(seq 1 30); do curl -fsS "$URL/subjects" >/dev/null 2>&1 && return 0; sleep 1; done
+  cat "$WORK/port-forward.log" >&2
+  fail "the registry did not answer through the port-forward"
+}
+trap '[[ -n "$pf" ]] && kill "$pf" 2>/dev/null || true' EXIT
+forward
+node --import tsx scripts/registry-check.ts before "$URL" "$WORK/state.json" || fail "the platform's registry calls"
 
 # One node gone (the highest, which a scale-down removes), the registry still answers.
 kubectl -n "$NS" scale statefulset schema-registry --replicas=2 >/dev/null
 kubectl -n "$NS" wait --for=delete pod/schema-registry-2 --timeout=120s >/dev/null || fail "schema-registry-2 did not stop"
-kill $pf 2>/dev/null || true
-kubectl -n "$NS" port-forward svc/schema-registry 18181:8081 >/dev/null 2>&1 &
-pf=$!
-for _ in $(seq 1 20); do curl -fsS --noproxy localhost localhost:18181/subjects >/dev/null 2>&1 && break; sleep 1; done
-node --import tsx scripts/registry-check.ts after http://localhost:18181 "$WORK/state.json" || fail "the registry with a node gone"
+forward
+node --import tsx scripts/registry-check.ts after "$URL" "$WORK/state.json" || fail "the registry with a node gone"
 kubectl -n "$NS" scale statefulset schema-registry --replicas=3 >/dev/null
 kubectl -n "$NS" rollout status statefulset schema-registry --timeout=5m >/dev/null || fail "the third node did not come back"
 ok "the third node is back"
