@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { decodeTelemetryMessage } from "@majid/contracts";
-import { buildGateway } from "./app.ts";
+import { buildGateway, buildHealthServer } from "./app.ts";
 import { MemoryIdempotencyStore } from "./idempotency.ts";
 import { MemoryRateLimiter } from "./rate-limit.ts";
 import type { Device } from "@majid/devices";
@@ -137,6 +137,17 @@ describe("health", () => {
     const ok = await post("k-2");
     expect(ok.statusCode).toBe(202);
     expect(ok.json()).toMatchObject({ accepted: 1, region: "eu-1" });
+  });
+
+  it("serves the same readiness on the plain health port, and nothing else there", async () => {
+    let ready = false;
+    const health = buildHealthServer({ isReady: () => ready, region: "eu-1" });
+    expect((await health.inject({ url: "/readyz" })).json()).toEqual({ status: "kafka unavailable", region: "eu-1" });
+    expect((await health.inject({ url: "/readyz" })).statusCode).toBe(503);
+    ready = true;
+    expect((await health.inject({ url: "/readyz" })).statusCode).toBe(200);
+    expect((await health.inject({ url: "/healthz" })).statusCode).toBe(200);
+    expect((await health.inject({ method: "POST", url: "/v1/telemetry", payload: fix })).statusCode).toBe(404);
   });
 });
 

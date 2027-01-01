@@ -141,6 +141,11 @@ Each region is its own stack from `deploy/terraform/aws`, with its own state, an
      `deploy/helm/majid/values-region-example.yaml`.
    - Give edge agents every region's gateway in order of preference:
      `EDGE_GATEWAY_URLS=eu=https://eu.example:8443/v1/telemetry,us=https://us.example:8443/v1/telemetry`.
+   - For devices that know one address: set `services.ingest-gateway.healthPort`
+     (e.g. 9080) and expose it on the gateway's load balancer with the device
+     port, then set `public_dns` in `deploy/terraform/regions` (the zone, the
+     name and each region's load balancer hostname) and apply the links again.
+     The name answers with the nearest region whose gateway can publish.
 
 Each region then stores the whole fleet, devices fail over between regions on
 their own, and MirrorMaker 2 restarts itself when its copies stop moving
@@ -172,5 +177,4 @@ mirror.
 ## Not covered yet
 
 - EMQX in Terraform (TimescaleDB, ClickHouse, Vault and the schema registry are in it).
-- A health-checked DNS record (Route 53 failover) for clients that can't fail over themselves.
 - Checking image signatures in the cluster (CI scans and signs the images).

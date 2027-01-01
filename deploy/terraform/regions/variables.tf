@@ -35,3 +35,26 @@ variable "this_region" {
     error_message = "this_region must be one of the regions' names."
   }
 }
+
+variable "public_dns" {
+  description = <<-EOT
+    The gateway's public name across regions (dns.tf), or null for none. zone_id
+    is the public hosted zone, name the gateway's name in it (ingest.example.com),
+    health_port the gateway's plain health port (the chart's
+    services.ingest-gateway.healthPort, on the same load balancer as the devices'
+    port), and endpoints each region's gateway load balancer hostname, by region
+    name. The same value in every region's apply.
+  EOT
+  type = object({
+    zone_id     = string
+    name        = string
+    health_port = number
+    endpoints   = map(string)
+  })
+  default = null
+
+  validation {
+    condition     = var.public_dns == null || alltrue([for r in var.regions : contains(keys(try(var.public_dns.endpoints, {})), r.name)])
+    error_message = "public_dns.endpoints needs every region's gateway load balancer hostname."
+  }
+}

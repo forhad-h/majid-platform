@@ -3,7 +3,7 @@ import { loadConfig } from "./config.ts";
 
 describe("gateway config", () => {
   it("serves plain HTTP with Redis idempotency and no limits by default", () => {
-    expect(loadConfig({})).toMatchObject({ port: 8080, idempotency: "redis", rateLimitRps: 0, tls: null });
+    expect(loadConfig({})).toMatchObject({ port: 8080, healthPort: null, idempotency: "redis", rateLimitRps: 0, tls: null });
   });
 
   it("turns on mTLS with per-device limits and the dev PKI paths", () => {
@@ -13,9 +13,15 @@ describe("gateway config", () => {
     });
   });
 
+  it("serves health checks on a port of their own when asked", () => {
+    expect(loadConfig({ GATEWAY_HEALTH_PORT: "8081" }).healthPort).toBe(8081);
+  });
+
   it("rejects unknown settings", () => {
     expect(() => loadConfig({ GATEWAY_TLS: "tls" })).toThrow();
     expect(() => loadConfig({ GATEWAY_IDEMPOTENCY: "disk" })).toThrow();
     expect(() => loadConfig({ GATEWAY_RATE_LIMIT_RPS: "-1" })).toThrow();
+    expect(() => loadConfig({ GATEWAY_HEALTH_PORT: "8080" })).toThrow(/other than GATEWAY_PORT/);
+    expect(() => loadConfig({ GATEWAY_HEALTH_PORT: "http" })).toThrow();
   });
 });

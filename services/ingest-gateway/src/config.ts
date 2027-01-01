@@ -1,5 +1,7 @@
 export interface GatewayConfig {
   port: number;
+  /** A plain HTTP port serving only /healthz and /readyz (for Route 53's health checks), or null. */
+  healthPort: number | null;
   idempotency: "redis" | "memory";
   idempotencyTtlSeconds: number;
   /** Requests per second per client; 0 turns limits off (the default without mTLS). */
@@ -17,8 +19,13 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): GatewayConfig 
   // Per device with mTLS; without it every client shares one address in dev and load tests.
   const rateLimitRps = Number(env.GATEWAY_RATE_LIMIT_RPS ?? (tlsMode === "mtls" ? 50 : 0));
   if (!Number.isInteger(rateLimitRps) || rateLimitRps < 0) throw new Error(`GATEWAY_RATE_LIMIT_RPS must be a whole number, got ${env.GATEWAY_RATE_LIMIT_RPS}`);
+  const port = Number(env.GATEWAY_PORT ?? 8080);
+  const healthPort = env.GATEWAY_HEALTH_PORT ? Number(env.GATEWAY_HEALTH_PORT) : null;
+  if (healthPort !== null && (!Number.isInteger(healthPort) || healthPort <= 0 || healthPort > 65535 || healthPort === port))
+    throw new Error(`GATEWAY_HEALTH_PORT must be a port other than GATEWAY_PORT, got ${env.GATEWAY_HEALTH_PORT}`);
   return {
-    port: Number(env.GATEWAY_PORT ?? 8080),
+    port,
+    healthPort,
     idempotency,
     idempotencyTtlSeconds: Number(env.GATEWAY_IDEMPOTENCY_TTL_SECONDS ?? 86_400),
     rateLimitRps,

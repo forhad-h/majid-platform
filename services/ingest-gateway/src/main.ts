@@ -5,7 +5,7 @@ import { PgEdgeSync } from "@majid/edge-sync";
 import { createPool } from "@majid/db";
 import { createIdempotentProducer, createKafka, regionFromEnv, telemetryEncoderFromEnv, type ProducerBatch } from "@majid/kafka";
 import { createRedis } from "@majid/positions";
-import { buildGateway } from "./app.ts";
+import { buildGateway, buildHealthServer } from "./app.ts";
 import { loadConfig } from "./config.ts";
 import { PgDeviceRegistry } from "@majid/devices";
 import { MemoryIdempotencyStore, RedisIdempotencyStore, type IdempotencyStore } from "./idempotency.ts";
@@ -95,9 +95,13 @@ const app = buildGateway({
     : {}),
 });
 await app.listen({ host: "0.0.0.0", port: config.port });
+// Plain HTTP health checks beside the mTLS listener (Route 53 can't present a device certificate).
+const health = config.healthPort ? buildHealthServer({ isReady: () => connected && brokerAnswered, region: regionFromEnv()?.region }) : undefined;
+if (health && config.healthPort) await health.listen({ host: "0.0.0.0", port: config.healthPort });
 app.log.info({ tls: config.tls ? "mtls" : "off", idempotency: config.idempotency, rateLimitRps: config.rateLimitRps }, "gateway up");
 
 async function shutdown() {
+  await health?.close();
   await app.close();
   await producer.disconnect();
   redis?.disconnect();

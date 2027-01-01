@@ -216,3 +216,23 @@ schema registered at a arriving with a's id, two copied versions keeping their i
 two diverged histories settling on the same three versions; then, with one node
 gone, every subject holds the same ids and a new schema still registers. A pod of
 the majid namespace reaches the registry, one of another namespace doesn't.
+
+## Update 2027-01-02: one public name for the gateway
+
+Devices with `EDGE_GATEWAY_URLS` switch regions themselves; others know one
+address. `deploy/terraform/regions` can now give the gateway one public name
+(`public_dns`): each region's apply adds its own latency record for the name,
+answering with that region's gateway load balancer, and a Route 53 health check
+on the gateway's `/readyz`. A device gets the nearest region whose gateway can
+publish; when a region's gateway can't reach Kafka (or the region is gone), three
+failed checks 10 s apart take it out of the answers, and with a 30 s TTL devices
+move within about a minute. It comes back by itself. Latency records rather than
+Route 53's failover records, which allow only a primary and a secondary: with
+health checks, latency records fail over across any number of regions, nearest
+first. With every region failing, Route 53 answers with all of them.
+
+Route 53's checkers can't present a device certificate to the gateway's mTLS
+listener, so the gateway can serve `/healthz` and `/readyz` alone on a plain HTTP
+port (`GATEWAY_HEALTH_PORT`, the chart's `services.ingest-gateway.healthPort`),
+which the probes then use too: with mTLS on, the probes on the main port could
+not pass. `terraform test` plans the record and check; nothing is applied.
