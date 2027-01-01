@@ -1,0 +1,69 @@
+{{- /*
+This region's schema registry for the other regions (crossRegionRegistry; ADR
+0016): a Service of its own, open to the other regions' ranges only, and a
+network policy letting those ranges reach the registry port on its pods.
+*/ -}}
+{{- $c := .Values.crossRegionRegistry }}
+{{- if $c.enabled }}
+{{- if not $c.from }}
+{{- fail "crossRegionRegistry.from: list the other regions' address ranges (the registry is never open to anyone)" }}
+{{- end }}
+{{- $selector := $c.selector }}
+{{- if not $selector }}
+{{- if not .Values.infra.enabled }}
+{{- fail "crossRegionRegistry.selector: the registry's pod labels (infra.enabled is off, so there is no in-cluster Redpanda)" }}
+{{- end }}
+{{- $selector = dict "app.kubernetes.io/instance" .Release.Name "app.kubernetes.io/name" "redpanda" }}
+{{- end }}
+{{- $namespace := $c.namespace | default .Release.Namespace }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .Release.Name }}-schema-registry-regions
+  namespace: {{ $namespace }}
+  labels:
+    {{- include "majid.labels" . | nindent 4 }}
+    app.kubernetes.io/component: schema-registry-regions
+  {{- with $c.annotations }}
+  annotations: {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  type: {{ $c.type }}
+  {{- if ne $c.type "ClusterIP" }}
+  # Keep the callers' addresses, so the network policy below can check them.
+  externalTrafficPolicy: Local
+  {{- end }}
+  {{- if eq $c.type "LoadBalancer" }}
+  loadBalancerSourceRanges: {{- toYaml $c.from | nindent 4 }}
+  {{- end }}
+  selector: {{- toYaml $selector | nindent 4 }}
+  ports:
+    - name: schema-registry
+      port: {{ $c.port }}
+      targetPort: {{ $c.targetPort }}
+      {{- if and $c.nodePort (ne $c.type "ClusterIP") }}
+      nodePort: {{ $c.nodePort }}
+      {{- end }}
+{{- if .Values.networkPolicy.enabled }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ .Release.Name }}-schema-registry-regions
+  namespace: {{ $namespace }}
+  labels:
+    {{- include "majid.labels" . | nindent 4 }}
+    app.kubernetes.io/component: schema-registry-regions
+spec:
+  podSelector:
+    matchLabels: {{- toYaml $selector | nindent 6 }}
+  policyTypes: [Ingress]
+  ingress:
+    - ports:
+        - { port: {{ $c.targetPort }}, protocol: TCP }
+      from:
+        {{- range $cidr := concat $c.from $c.healthCheckFrom }}
+        - ipBlock: { cidr: {{ $cidr | quote }} }
+        {{- end }}
+{{- end }}
+{{- end }}

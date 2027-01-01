@@ -15,7 +15,7 @@ TAG=${IMAGE_TAG:-dev}
 fail() { echo "kind demo: FAIL: $*" >&2; kubectl get pods -o wide >&2 || true; exit 1; }
 ok() { echo "kind demo: ok: $*"; }
 
-kind get clusters | grep -qx "$CLUSTER" || kind create cluster --name "$CLUSTER" --config deploy/kind/cluster.yaml
+grep -qx "$CLUSTER" <<<"$(kind get clusters)" || kind create cluster --name "$CLUSTER" --config deploy/kind/cluster.yaml
 kubectl config use-context "kind-$CLUSTER" >/dev/null
 
 if [[ "${SKIP_BUILD:-}" != "1" ]]; then
@@ -32,8 +32,20 @@ kubectl create secret generic majid-device-certs --dry-run=client -o yaml \
   --from-file=ca.crt=.tmp/pki/device-ca.crt --from-file=tls.crt=.tmp/pki/gateway.crt --from-file=tls.key=.tmp/pki/gateway.key |
   kubectl apply -f - >/dev/null
 
+# The schema registry for other regions (crossRegionRegistry): on kind a NodePort,
+# open only to one /24 of the docker network kind runs on, standing in for the
+# other regions' ranges. Containers on that network but outside the cluster play
+# another region's state mirror: one inside the range, one outside it.
+kind_subnet=$(docker network inspect kind -f '{{range .IPAM.Config}}{{.Subnet}} {{end}}' | tr ' ' '\n' | grep -E '^[0-9]+\.[0-9]+\.0\.0/(8|1[0-6])$' | head -1) ||
+  fail "the kind docker network has no IPv4 range of /16 or wider"
+net_prefix=$(cut -d. -f1-2 <<<"$kind_subnet")
+REGION_RANGE=$net_prefix.250.0/24
+REGION_NODE_PORT=${REGION_NODE_PORT:-30081}
+
 helm upgrade --install "$RELEASE" deploy/helm/majid \
   --set image.tag="$TAG" --set webImage.tag="$TAG" \
+  --set crossRegionRegistry.enabled=true --set crossRegionRegistry.type=NodePort \
+  --set crossRegionRegistry.nodePort="$REGION_NODE_PORT" --set-json "crossRegionRegistry.from=[\"$REGION_RANGE\"]" \
   --set web.oidc.issuer=https://sso.example.test/realms/majid \
   --set infra.emqx.enabled=true --set services.mqtt-bridge.enabled=true \
   --set infra.emqx.deviceListener.enabled=true --set infra.emqx.deviceListener.certSecret=majid-device-certs \
@@ -103,10 +115,10 @@ mqtt_device_check() {
   grep -q '^connected' <<<"$(kubectl logs mqtt-van 2>/dev/null)" || { kubectl logs mqtt-van >&2 || true; fail "a registered device could not connect to the device listener"; }
   ok "MQTT: a registered device connected to the broker's device listener with its certificate"
   for _ in $(seq 1 30); do
-    curl -fsS "localhost:18090/v1/assets/latest?bbox=8.5,47.3,8.6,47.4" | grep -q "\"asset_key\":\"fleet-mqtt:$id\"" && break
+    grep -q "\"asset_key\":\"fleet-mqtt:$id\"" <<<"$(curl -fsS "localhost:18090/v1/assets/latest?bbox=8.5,47.3,8.6,47.4" || true)" && break
     sleep 2
   done
-  curl -fsS "localhost:18090/v1/assets/latest?bbox=8.5,47.3,8.6,47.4" | grep -q "\"asset_key\":\"fleet-mqtt:$id\"" || fail "the device's fix never reached the query API"
+  grep -q "\"asset_key\":\"fleet-mqtt:$id\"" <<<"$(curl -fsS "localhost:18090/v1/assets/latest?bbox=8.5,47.3,8.6,47.4" || true)" || fail "the device's fix never reached the query API"
   ok "MQTT: its fix went through the bridge to the query API"
   local revoked_at=$SECONDS
   devices revoke "$id" --actor kind-demo >/dev/null || fail "could not revoke $id"
@@ -126,6 +138,32 @@ mqtt_device_check() {
   kubectl delete pod mqtt-van --wait=false >/dev/null
 }
 
+# Another region's view of this registry: from outside the cluster, a caller in the
+# allowed range reads the subjects (the telemetry schema the setup job registered);
+# one outside the range gets nothing.
+registry_from() { # ip -> the registry's subject list, as seen from a container at ip on the kind network
+  docker run --rm --network kind --ip "$1" --entrypoint node "majid-services:$TAG" -e "
+    fetch('http://$node_ip:$REGION_NODE_PORT/subjects', { signal: AbortSignal.timeout(5000) })
+      .then(async (r) => { if (!r.ok) process.exit(3); console.log(await r.text()); })
+      .catch(() => process.exit(2));" 2>/dev/null
+}
+cross_region_registry_check() {
+  node_ip=$(docker inspect "$CLUSTER-control-plane" -f '{{with index .NetworkSettings.Networks "kind"}}{{.IPAddress}}{{end}}')
+  [[ -n "$node_ip" ]] || fail "could not find the kind node's address"
+  local subjects=""
+  for _ in $(seq 1 10); do
+    subjects=$(registry_from "$net_prefix.250.10" || true)
+    grep -q telemetry <<<"$subjects" && break
+    sleep 3
+  done
+  grep -q telemetry <<<"$subjects" || fail "from $net_prefix.250.10 (in $REGION_RANGE), the registry at $node_ip:$REGION_NODE_PORT did not answer with the telemetry subject (got: ${subjects:-nothing})"
+  ok "cross-region registry: from outside the cluster, a caller in $REGION_RANGE reads the subjects ($subjects)"
+  if registry_from "$net_prefix.251.10" >/dev/null; then
+    fail "a caller outside $REGION_RANGE ($net_prefix.251.10) reached the registry (network policy not applied to it?)"
+  fi
+  ok "cross-region registry: a caller outside $REGION_RANGE gets no answer"
+}
+
 kubectl port-forward "svc/$RELEASE-ingest-gateway" 18080:8080 >/dev/null 2>&1 &
 pf1=$!
 kubectl port-forward "svc/$RELEASE-query-api" 18090:8090 >/dev/null 2>&1 &
@@ -142,15 +180,16 @@ curl -fsS -X POST localhost:18080/v1/telemetry -H 'content-type: application/jso
 ok "fix accepted by the gateway"
 
 for _ in $(seq 1 30); do
-  if curl -fsS "localhost:18090/v1/assets/latest?bbox=8.5,47.3,8.6,47.4" | grep -q '"asset_key":"kind-demo:van-1"'; then
+  if grep -q '"asset_key":"kind-demo:van-1"' <<<"$(curl -fsS "localhost:18090/v1/assets/latest?bbox=8.5,47.3,8.6,47.4" || true)"; then
     ok "fix served by the query API"
     curl -fsS -o /dev/null localhost:18088/ || fail "the map did not answer"
-    curl -fsS "localhost:18088/api/v1/assets/latest?bbox=8.5,47.3,8.6,47.4" | grep -q kind-demo || fail "the map's /api proxy did not reach the query API"
+    grep -q kind-demo <<<"$(curl -fsS "localhost:18088/api/v1/assets/latest?bbox=8.5,47.3,8.6,47.4" || true)" || fail "the map's /api proxy did not reach the query API"
     ok "map served, its /api reaches the query API"
-    curl -fsS localhost:18088/config.js | grep -q '"https://sso.example.test/realms/majid"' || fail "the map's /config.js does not carry the sign-in issuer set at install"
+    grep -q '"https://sso.example.test/realms/majid"' <<<"$(curl -fsS localhost:18088/config.js || true)" || fail "the map's /config.js does not carry the sign-in issuer set at install"
     ok "map reads its sign-in issuer at start (/config.js from the chart's web.oidc.issuer)"
     mqtt_device_check
     network_policy_check
+    cross_region_registry_check
     exit 0
   fi
   sleep 2

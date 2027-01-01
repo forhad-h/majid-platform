@@ -97,6 +97,41 @@ region:
       requests: { cpu: 100m, memory: 512Mi }
       limits: { memory: 1Gi }
 
+# This region's schema registry, opened to the other regions (ADR 0016): the
+# other regions' state mirrors copy its schemas and their services register new
+# ones through it. A Service of its own (an internal load balancer on AWS), open
+# only to `from`, the other regions' address ranges, both at the load balancer
+# (loadBalancerSourceRanges) and at the registry pods (a network policy), with
+# the callers' addresses kept (externalTrafficPolicy: Local). The other regions
+# list its address in region.schemaRegistries.
+crossRegionRegistry:
+  enabled: false
+  # The other regions' address ranges, e.g. [10.1.0.0/16, 10.2.0.0/16] (Terraform's
+  # peer_cidrs). Required: the registry is never open to anyone.
+  from: []
+  # LoadBalancer in a real cluster; NodePort on kind (with nodePort below).
+  type: LoadBalancer
+  port: 8081
+  nodePort: null
+  # The AWS Load Balancer Controller's internal NLB, sending to the pods' own
+  # addresses with the callers' addresses kept, so the network policy sees them.
+  annotations:
+    service.beta.kubernetes.io/aws-load-balancer-type: external
+    service.beta.kubernetes.io/aws-load-balancer-scheme: internal
+    service.beta.kubernetes.io/aws-load-balancer-nlb-target-type: ip
+    service.beta.kubernetes.io/aws-load-balancer-target-group-attributes: preserve_client_ip.enabled=true
+  # Where the load balancer's health checks come from: its own subnets' ranges
+  # (this region's private subnets). The network policy lets them reach the
+  # registry port too; loadBalancerSourceRanges doesn't list them. Empty on kind.
+  healthCheckFrom: []
+  # Where the registry runs. Empty: the in-cluster Redpanda (infra.enabled). For a
+  # registry outside the release, its pods' labels, their namespace and port, e.g.
+  #   selector: { app.kubernetes.io/name: schema-registry }
+  #   namespace: data
+  selector: {}
+  namespace: ""
+  targetPort: 8081
+
 # Where the data stores are when infra.enabled is false.
 external:
   kafkaBrokers: ""

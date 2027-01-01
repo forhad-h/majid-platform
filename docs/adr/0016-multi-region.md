@@ -165,3 +165,16 @@ a fourth adds a provider and its pairs. Peering suits three regions (three links
 Many more would call for a Transit Gateway. `terraform test` plans the links with
 mocked providers in CI. Nothing is applied: that needs an AWS account.
 
+
+## Update 2027-01-01: the registry's load balancer in the chart
+
+Each region's schema registry is opened to the other regions by the chart
+(`crossRegionRegistry`) instead of a Service written by hand: an internal NLB
+that sends to the registry pods' own addresses with the callers' addresses kept,
+`loadBalancerSourceRanges` set to the other regions' ranges, and a network policy
+on the registry pods allowing the registry port from those ranges (and from the
+NLB's subnets, for its health checks). The two checks are separate on purpose: a
+load balancer opened by mistake still stops at the pods. The chart refuses the
+Service without ranges. On kind the same Service is a NodePort, and the kind
+demo calls it from containers outside the cluster: one in the allowed range reads
+the subjects, one outside it gets no answer.
