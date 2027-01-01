@@ -1,0 +1,36 @@
+{{- $attestor := dict "entries" (list (dict "keyless" (dict "subjectRegExp" .Values.signer.subjectRegExp "issuer" .Values.signer.issuer "rekor" (dict "url" .Values.signer.rekorUrl)))) }}
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: majid-signed-images
+  labels:
+    app.kubernetes.io/name: image-policy
+    app.kubernetes.io/part-of: majid
+    app.kubernetes.io/managed-by: {{ .Release.Service }}
+  annotations:
+    policies.kyverno.io/title: Only signed Ibn Majid images
+    policies.kyverno.io/description: >-
+      The platform's images run only when this repository's workflows signed them
+      (Sigstore keyless) and attested their SBOM. Pods are pinned to the verified digest.
+spec:
+  background: false
+  webhookTimeoutSeconds: 30
+  rules:
+    - name: signed-by-majid-workflows
+      match:
+        any:
+          - resources:
+              kinds: [Pod]
+      verifyImages:
+        - imageReferences: {{- toYaml .Values.images | nindent 12 }}
+          failureAction: {{ .Values.failureAction }}
+          # The pod runs the digest that was verified, never a tag that moved since.
+          mutateDigest: true
+          verifyDigest: true
+          required: true
+          attestors: {{- toYaml (list $attestor) | nindent 12 }}
+          {{- if .Values.requireSbom }}
+          attestations:
+            - type: https://cyclonedx.org/bom
+              attestors: {{- toYaml (list $attestor) | nindent 16 }}
+          {{- end }}

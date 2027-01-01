@@ -13,7 +13,7 @@ the test of this guide.
 | What | Why | Where it is used |
 | --- | --- | --- |
 | An AWS account and an S3 bucket for Terraform state | the network, EKS, MSK and ElastiCache | `deploy/terraform/aws` |
-| A container registry (GHCR by default) | the two images, published scanned and signed by `.github/workflows/images.yml` (run by hand with the version) | `deploy/kustomize/overlays/prod/values.yaml` |
+| A container registry (GHCR by default) | the two images, published scanned and signed by `.github/workflows/images.yml` (run by hand with the version) before the first deploy: the cluster runs only signed ones (Kyverno, `deploy/helm/image-policy`) | `deploy/kustomize/overlays/prod/values.yaml` |
 | TimescaleDB (managed, such as Timescale Cloud, or self-run) with PostGIS and h3 | positions and history | `DATABASE_URL` |
 | ClickHouse (managed or self-run) | 400-day analytics | `CLICKHOUSE_URL` |
 | A schema registry: Redpanda's, which `deploy/terraform/aws` installs in the data namespace (`deploy/helm/schema-registry`, three nodes) | v2 Protobuf telemetry, ids shared across regions | `SCHEMA_REGISTRY_URL` |
@@ -177,4 +177,3 @@ mirror.
 ## Not covered yet
 
 - EMQX in Terraform (TimescaleDB, ClickHouse, Vault and the schema registry are in it).
-- Checking image signatures in the cluster (CI scans and signs the images).
