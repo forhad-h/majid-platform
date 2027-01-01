@@ -183,6 +183,35 @@ jobs:
           path: .tmp/images/
           if-no-files-found: ignore
 
+  admission:
+    # Only images this repository's workflows signed run (deploy/helm/image-policy
+    # on Kyverno): on a kind cluster of its own, a signed image runs pinned to its
+    # digest, an unsigned copy is refused, an image outside the policy still runs.
+    name: Signed images only (admission policy on kind)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      # Keyless signing of the check image: a certificate for this workflow run.
+      id-token: write
+    # A pull request from a fork gets no signing identity, so nothing to check.
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
+    steps:
+      - uses: actions/checkout@v4
+      - uses: azure/setup-helm@v4
+        with:
+          version: v3.19.0
+      - uses: sigstore/cosign-installer@v3
+      - uses: helm/kind-action@v1
+        with:
+          cluster_name: policy
+          config: deploy/kind/cluster-registry.yaml
+          version: v0.31.0
+      - name: Kyverno and the policy; signed, unsigned and uncovered pods
+        env:
+          TAG: ${{ github.sha }}
+        run: scripts/image-policy-kind.sh
+
   deploy:
     # Plan 15: the deployment files validate, the images build, and `helm install`
     # brings the platform up on kind, where one fix goes through gateway to query API.

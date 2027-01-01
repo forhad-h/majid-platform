@@ -134,3 +134,26 @@ variable "schema_registry_storage" {
   type        = string
   default     = "10Gi"
 }
+
+variable "kyverno_chart_version" {
+  description = "Kyverno's Helm chart (oci://ghcr.io/kyverno/charts/kyverno), which runs the image policy."
+  type        = string
+  default     = "3.9.2"
+}
+
+variable "signed_images" {
+  description = "The images that must be signed by this repository's workflows to run (the prod overlay's)."
+  type        = list(string)
+  default     = ["ghcr.io/forhad-h/majid-services*", "ghcr.io/forhad-h/majid-web*"]
+}
+
+variable "image_policy_action" {
+  description = "Enforce refuses pods with unsigned images; Audit only reports them (for a first rollout)."
+  type        = string
+  default     = "Enforce"
+
+  validation {
+    condition     = contains(["Enforce", "Audit"], var.image_policy_action)
+    error_message = "image_policy_action is Enforce or Audit."
+  }
+}

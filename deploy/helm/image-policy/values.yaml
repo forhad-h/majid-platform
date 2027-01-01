@@ -1,0 +1,18 @@
+# The platform's images may run only when this repository's workflows signed them
+# (Sigstore keyless, .github/workflows/images.yml) and attested their CycloneDX
+# SBOM (ADR 0014, update of 2027-01-02). A Kyverno ClusterPolicy, so Kyverno must
+# run in the cluster (deploy/terraform/aws installs both). Images outside `images`
+# (Redpanda, Vault, ...) are not checked by it.
+# Which images it covers: the two the prod overlay runs.
+images:
+  - ghcr.io/forhad-h/majid-services*
+  - ghcr.io/forhad-h/majid-web*
+# Who may have signed: this repository's workflows, through GitHub's OIDC.
+signer:
+  subjectRegExp: ^https://github\.com/forhad-h/majid-platform/\.github/workflows/.+$
+  issuer: https://token.actions.githubusercontent.com
+  rekorUrl: https://rekor.sigstore.dev
+# Also require the SBOM attestation (cosign attest --type cyclonedx).
+requireSbom: true
+# Enforce refuses a pod with an unsigned image; Audit only reports it.
+failureAction: Enforce

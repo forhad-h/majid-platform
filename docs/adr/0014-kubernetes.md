@@ -369,5 +369,20 @@ keep), then verifies as a deploy would: signed by this repository's workflows, a
 signature checked against another repository's identity refused, and an image
 nobody signed refused (`scripts/image-sign.sh`). `.github/workflows/images.yml`,
 run by hand for a release, does the same against GHCR with the version the prod
-overlay names. Checking signatures inside the cluster (an admission policy that
-runs only images signed this way) is not set up yet.
+overlay names.
+
+## Update 2027-01-02: only signed images run
+
+The cluster now checks the signatures itself: `deploy/terraform/aws` installs
+Kyverno and the policy in `deploy/helm/image-policy`, which admits a pod with one
+of the platform's images (the prod overlay's two, `signed_images`) only when this
+repository's workflows signed it through Sigstore's keyless signing and attested
+its CycloneDX SBOM, and pins the pod to the verified digest, so a tag moved later
+changes nothing. Other images (Redpanda, Vault, Kyverno itself) aren't covered.
+`image_policy_action = "Audit"` reports instead of refusing, for a first rollout;
+publish the images with `images.yml` before enforcing.
+
+CI runs it on a kind cluster of its own (`scripts/image-policy-kind.sh`): a small
+image pushed to a registry on the kind network, signed and attested by the
+workflow run, runs pinned to its digest; an unsigned copy is refused by the
+policy; an image outside its names still runs.

@@ -23,6 +23,9 @@ helm template majid deploy/helm/majid -f deploy/kustomize/overlays/prod/values.y
 # The production schema registry that deploy/terraform/aws installs in the data namespace.
 helm lint deploy/helm/schema-registry >/dev/null
 helm template schema-registry deploy/helm/schema-registry -n data | conform -
+# The admission policy (Kyverno) that lets only the signed images run.
+helm lint deploy/helm/image-policy >/dev/null
+helm template image-policy deploy/helm/image-policy | conform -
 for overlay in dev prod; do
   kubectl kustomize --enable-helm deploy/kustomize/overlays/$overlay | conform -
 done
