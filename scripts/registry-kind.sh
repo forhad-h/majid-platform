@@ -12,7 +12,7 @@
 #
 #   scripts/kind-demo.sh && scripts/registry-kind.sh
 #
-# Needs kind, helm, kubectl and node (npm ci). Uninstalls the registry at the end.
+# Needs docker, kind, helm, kubectl and node (npm ci). Uninstalls the registry at the end.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -35,11 +35,14 @@ kubectl config use-context "kind-$CLUSTER" >/dev/null
 
 kubectl create namespace "$NS" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
 kubectl create namespace majid --dry-run=client -o yaml | kubectl apply -f - >/dev/null
+kind_range=$(docker network inspect kind -f '{{range .IPAM.Config}}{{.Subnet}} {{end}}' | tr ' ' '\n' | grep -E '^[0-9]+\.' | head -1)
+[[ -n "$kind_range" ]] || fail "the kind docker network has no IPv4 range"
 # Small requests (production asks 500m and 1.5 GiB each), to fit beside the
 # release, Vault and Chaos Mesh on one kind node; Redpanda still gets its 1 GiB.
 helm upgrade --install schema-registry deploy/helm/schema-registry -n "$NS" \
   --set resources.requests.cpu=10m --set resources.requests.memory=256Mi --set resources.limits.memory=1536Mi \
-  --set storage.size=1Gi --wait --timeout 10m || fail "the registry did not become ready"
+  --set storage.size=1Gi --set-json "networkPolicy.from=[{\"ipBlock\":{\"cidr\":\"$kind_range\"}}]" \
+  --wait --timeout 10m || fail "the registry did not become ready"
 ok "three nodes ready in the $NS namespace"
 
 rpk() { kubectl -n "$NS" exec schema-registry-0 -c redpanda -- rpk "$@"; }
@@ -52,27 +55,37 @@ dev=$(kubectl -n "$NS" exec schema-registry-0 -c redpanda -- sh -c "grep -c 'dev
 [[ "$dev" == "0" ]] || fail "the nodes run in developer mode"
 ok "one cluster of 3 nodes, _schemas with 3 copies, acknowledged only once on disk"
 
-URL=http://127.0.0.1:18181
-pf=""
-forward() { # (re)starts the port-forward to the registry Service and waits for it to answer
-  [[ -n "$pf" ]] && kill "$pf" 2>/dev/null || true
-  kubectl -n "$NS" port-forward svc/schema-registry 18181:8081 >"$WORK/port-forward.log" 2>&1 &
-  pf=$!
-  for _ in $(seq 1 30); do curl -fsS "$URL/subjects" >/dev/null 2>&1 && return 0; sleep 1; done
-  cat "$WORK/port-forward.log" >&2
-  fail "the registry did not answer through the port-forward"
+# The check runs on this host and reaches the registry the way another region
+# would, from outside the cluster: a NodePort to the registry pods, opened to the
+# kind network's range (the host's address on it) like a peer region's range.
+node_ip=$(docker inspect "$CLUSTER-control-plane" -f '{{with index .NetworkSettings.Networks "kind"}}{{.IPAddress}}{{end}}')
+[[ -n "$node_ip" ]] || fail "could not find the kind node's address"
+URL=http://$node_ip:30181
+kubectl -n "$NS" apply -f - >/dev/null <<YAML
+apiVersion: v1
+kind: Service
+metadata:
+  name: schema-registry-check
+spec:
+  type: NodePort
+  externalTrafficPolicy: Local
+  selector: { app.kubernetes.io/name: schema-registry, app.kubernetes.io/instance: schema-registry }
+  ports: [{ port: 8081, nodePort: 30181 }]
+YAML
+wait_for_registry() { # waits for the registry to answer through the NodePort
+  for _ in $(seq 1 30); do curl -fsS --max-time 5 "$URL/subjects" >/dev/null 2>&1 && return 0; sleep 1; done
+  fail "the registry did not answer at $URL"
 }
-trap '[[ -n "$pf" ]] && kill "$pf" 2>/dev/null || true' EXIT
-forward
+wait_for_registry
 curl -sS -X PUT -H 'content-type: application/vnd.schemaregistry.v1+json' -d '{"compatibility":"BACKWARD"}' "$URL/config/check-curl-value" >&2 || true
 echo >&2
-node --import tsx scripts/registry-check.ts before "$URL" "$WORK/state.json" || { cat "$WORK/port-forward.log" >&2; fail "the platform's registry calls"; }
+node --import tsx scripts/registry-check.ts before "$URL" "$WORK/state.json" || fail "the platform's registry calls"
 
 # One node gone (the highest, which a scale-down removes), the registry still answers.
 kubectl -n "$NS" scale statefulset schema-registry --replicas=2 >/dev/null
 kubectl -n "$NS" wait --for=delete pod/schema-registry-2 --timeout=120s >/dev/null || fail "schema-registry-2 did not stop"
-forward
-node --import tsx scripts/registry-check.ts after "$URL" "$WORK/state.json" || { cat "$WORK/port-forward.log" >&2; fail "the registry with a node gone"; }
+wait_for_registry
+node --import tsx scripts/registry-check.ts after "$URL" "$WORK/state.json" || fail "the registry with a node gone"
 kubectl -n "$NS" scale statefulset schema-registry --replicas=3 >/dev/null
 kubectl -n "$NS" rollout status statefulset schema-registry --timeout=5m >/dev/null || fail "the third node did not come back"
 ok "the third node is back"
@@ -88,6 +101,7 @@ probe majid || fail "a pod of the majid namespace could not reach the registry"
 if probe default; then fail "a pod of the default namespace reached the registry (network policy not applied?)"; fi
 ok "network policy: the majid namespace reaches the registry, the default namespace doesn't"
 
+kubectl -n "$NS" delete service schema-registry-check >/dev/null
 helm uninstall schema-registry -n "$NS" --wait >/dev/null
 kubectl -n "$NS" delete pvc -l app.kubernetes.io/name=schema-registry --wait=false >/dev/null
 ok "uninstalled"
