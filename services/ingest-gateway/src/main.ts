@@ -3,13 +3,14 @@ import { flushLogs, serviceLogger, startServiceTelemetry } from "@majid/telemetr
 import { Topics } from "@majid/contracts";
 import { PgEdgeSync } from "@majid/edge-sync";
 import { createPool } from "@majid/db";
-import { createIdempotentProducer, createKafka, regionFromEnv, telemetryEncoderFromEnv } from "@majid/kafka";
+import { createIdempotentProducer, createKafka, regionFromEnv, telemetryEncoderFromEnv, type ProducerBatch } from "@majid/kafka";
 import { createRedis } from "@majid/positions";
 import { buildGateway } from "./app.ts";
 import { loadConfig } from "./config.ts";
 import { PgDeviceRegistry } from "@majid/devices";
 import { MemoryIdempotencyStore, RedisIdempotencyStore, type IdempotencyStore } from "./idempotency.ts";
 import { RedisRateLimiter } from "./rate-limit.ts";
+import { CoalescingSender } from "bayt-al-hikma/produce";
 
 // First: spans and metrics (OTLP to the Collector when OTEL_EXPORTER_OTLP_ENDPOINT is set).
 const regionSettings = regionFromEnv();
@@ -60,8 +61,13 @@ const idempotency: IdempotencyStore =
 const edgeSyncOn = process.env.EDGE_SYNC !== "off";
 const pool = config.tls || edgeSyncOn ? createPool(undefined, 4) : null;
 
+// The idempotent producer sends one request at a time: requests that arrive while
+// one is in flight go together in the next (group commit), so one slow
+// acknowledgement delays two sends' worth of requests, not every request queued.
+// (The gateway's messages are kafkajs messages: Buffer values, string keys.)
+const sender = new CoalescingSender({ sendBatch: (batch) => producer.sendBatch(batch as ProducerBatch) });
 const app = buildGateway({
-  producer,
+  producer: sender,
   encode,
   idempotency,
   isReady: () => connected && brokerAnswered,
