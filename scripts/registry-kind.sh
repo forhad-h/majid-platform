@@ -25,6 +25,8 @@ mkdir -p "$WORK"
 fail() {
   echo "registry kind: FAIL: $*" >&2
   kubectl -n "$NS" get pods,pvc -o wide >&2 || true
+  kubectl -n "$NS" describe pod schema-registry-0 2>/dev/null | tail -15 >&2 || true
+  kubectl describe nodes 2>/dev/null | grep -A8 'Allocated resources' >&2 || true
   kubectl -n "$NS" logs -l app.kubernetes.io/name=schema-registry --tail=30 --prefix >&2 || true
   exit 1
 }
@@ -33,9 +35,10 @@ kubectl config use-context "kind-$CLUSTER" >/dev/null
 
 kubectl create namespace "$NS" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
 kubectl create namespace majid --dry-run=client -o yaml | kubectl apply -f - >/dev/null
-# Smaller requests than production, to fit beside the release on one kind node.
+# Small requests (production asks 500m and 1.5 GiB each), to fit beside the
+# release, Vault and Chaos Mesh on one kind node; Redpanda still gets its 1 GiB.
 helm upgrade --install schema-registry deploy/helm/schema-registry -n "$NS" \
-  --set resources.requests.cpu=100m --set resources.requests.memory=1280Mi --set resources.limits.memory=1536Mi \
+  --set resources.requests.cpu=10m --set resources.requests.memory=256Mi --set resources.limits.memory=1536Mi \
   --set storage.size=1Gi --wait --timeout 10m || fail "the registry did not become ready"
 ok "three nodes ready in the $NS namespace"
 
