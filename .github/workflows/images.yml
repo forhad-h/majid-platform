@@ -1,0 +1,50 @@
+# Publishes the two images for a release: built, scanned (no HIGH or CRITICAL
+# vulnerability with a fix available), pushed to GHCR, signed by digest and their
+# SBOMs attested with Sigstore's keyless signing, then verified (ADR 0014, update
+# of 2027-01-02). Run by hand (Actions > Images > Run workflow) with the version
+# the prod overlay names (deploy/kustomize/overlays/prod/values.yaml, image.tag).
+# Verify before a deploy:
+#   cosign verify ghcr.io/forhad-h/majid-services@<digest> \
+#     --certificate-identity-regexp '^https://github\.com/forhad-h/majid-platform/\.github/workflows/' \
+#     --certificate-oidc-issuer https://token.actions.githubusercontent.com
+name: Images
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Image tag, e.g. 0.1.0
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    name: Build, scan, push, sign and verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the services and map images
+        run: |
+          docker build -t majid-services:release .
+          docker build -f deploy/docker/web.Dockerfile -t majid-web:release .
+      - name: Scan the images and write their SBOMs
+        run: scripts/image-scan.sh majid-services:release majid-web:release
+      - uses: sigstore/cosign-installer@v3
+      - name: Sign in to GHCR
+        run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+      - name: Push, sign, attest the SBOMs and verify
+        env:
+          REGISTRY: ghcr.io/${{ github.repository_owner }}
+          TAG: ${{ inputs.version }}
+        run: scripts/image-sign.sh majid-services:release majid-web:release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: image-sboms-${{ inputs.version }}
+          path: .tmp/images/

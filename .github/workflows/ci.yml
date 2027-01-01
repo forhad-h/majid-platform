@@ -142,6 +142,47 @@ jobs:
         if: always()
         run: docker compose -f infra/compose/docker-compose.yml down -v
 
+  images:
+    # The images CI builds have no HIGH or CRITICAL vulnerability with a fix
+    # available, each has an SBOM, and each is pushed to a registry of the job's
+    # own, signed by digest and its SBOM attested with Sigstore's keyless signing,
+    # then verified as a deploy would (ADR 0014, update of 2027-01-02).
+    # .github/workflows/images.yml does the same against GHCR for a release.
+    name: Images (vulnerability scan, SBOM, signed and verified)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      # Keyless signing: a short-lived certificate for this workflow run.
+      id-token: write
+    services:
+      registry:
+        image: registry:2
+        ports: ["5000:5000"]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the services and map images
+        run: |
+          docker build -t majid-services:ci .
+          docker build -f deploy/docker/web.Dockerfile -t majid-web:ci .
+      - name: Scan the images and write their SBOMs
+        run: scripts/image-scan.sh majid-services:ci majid-web:ci
+      - uses: sigstore/cosign-installer@v3
+      - name: Push, sign, attest the SBOMs and verify (registry on localhost)
+        # A pull request from a fork gets no signing identity; the scan still runs.
+        if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
+        env:
+          REGISTRY: localhost:5000
+          TAG: ${{ github.sha }}
+        run: scripts/image-sign.sh majid-services:ci majid-web:ci
+      - name: SBOMs and scan results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: image-sboms
+          path: .tmp/images/
+          if-no-files-found: ignore
+
   deploy:
     # Plan 15: the deployment files validate, the images build, and `helm install`
     # brings the platform up on kind, where one fix goes through gateway to query API.

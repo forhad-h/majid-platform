@@ -1,0 +1,4 @@
+# Reviewed exceptions for scripts/image-scan.sh, one vulnerability id per line,
+# each with why it doesn't apply and when to look again, e.g.
+#   # CVE-0000-00000: in a build tool the image never runs; look again 2027-03-01.
+#   CVE-0000-00000

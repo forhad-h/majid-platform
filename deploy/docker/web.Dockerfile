@@ -21,6 +21,10 @@ COPY web ./web
 RUN npm run build -w web
 
 FROM nginxinc/nginx-unprivileged:1.29-alpine
+# The base image's packages as of today's security updates (CI scans the image).
+USER root
+RUN apk upgrade --no-cache
+USER 101
 COPY deploy/docker/web.nginx.conf.template /etc/nginx/templates/default.conf.template
 COPY --from=build /app/web/dist /usr/share/nginx/html
 ENV QUERY_API_UPSTREAM=http://majid-query-api:8090 LIVE_UPSTREAM=http://majid-live-gateway:8091

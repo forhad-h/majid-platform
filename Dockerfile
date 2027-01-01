@@ -19,6 +19,12 @@ RUN --mount=type=secret,id=npm_ca,required=false \
     npm ci --omit=dev --no-audit --no-fund
 
 FROM node:22.22-bookworm-slim
+# The base image's packages as of today's security updates, and no npm: the
+# services run with node alone, and npm's own bundled dependencies carry most of
+# the image's known vulnerabilities (CI scans the image, scripts/image-scan.sh).
+RUN apt-get update && apt-get -y upgrade && rm -rf /var/lib/apt/lists/* && \
+    rm -rf /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack \
+      /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack
 ENV NODE_ENV=production
 WORKDIR /app
 COPY --from=deps /app/node_modules ./node_modules
