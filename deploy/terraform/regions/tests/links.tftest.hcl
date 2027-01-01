@@ -1,16 +1,9 @@
-# Plans the links between three regions without AWS (terraform test, mocked
-# providers): every pair peered, routes both ways, zones shared, and overlapping
-# address ranges refused.
+# Plans the links of five regions without AWS (terraform test, mocked provider),
+# from different regions' side: each region asks the earlier ones, accepts the
+# later ones' requests, routes to every other range and shares its private zone
+# with every other VPC. Overlapping ranges and a missing request are refused.
 
-mock_provider "aws" {
-  alias = "first"
-}
-mock_provider "aws" {
-  alias = "second"
-}
-mock_provider "aws" {
-  alias = "third"
-}
+mock_provider "aws" {}
 
 variables {
   environment = "prod"
@@ -18,11 +11,14 @@ variables {
     { name = "eu", region = "eu-central-1", state = { bucket = "majid-tf", key = "prod/eu.tfstate", region = "eu-central-1" } },
     { name = "us", region = "us-east-1", state = { bucket = "majid-tf", key = "prod/us.tfstate", region = "eu-central-1" } },
     { name = "ap", region = "ap-southeast-1", state = { bucket = "majid-tf", key = "prod/ap.tfstate", region = "eu-central-1" } },
+    { name = "sa", region = "sa-east-1", state = { bucket = "majid-tf", key = "prod/sa.tfstate", region = "eu-central-1" } },
+    { name = "me", region = "me-central-1", state = { bucket = "majid-tf", key = "prod/me.tfstate", region = "eu-central-1" } },
   ]
+  this_region = "ap"
 }
 
 override_data {
-  target = data.terraform_remote_state.region["0"]
+  target = data.terraform_remote_state.region["eu"]
   values = {
     outputs = {
       region           = "eu-central-1", vpc_id = "vpc-eu", vpc_cidr = "10.41.0.0/16", private_route_table_id = "rtb-eu",
@@ -31,7 +27,7 @@ override_data {
   }
 }
 override_data {
-  target = data.terraform_remote_state.region["1"]
+  target = data.terraform_remote_state.region["us"]
   values = {
     outputs = {
       region           = "us-east-1", vpc_id = "vpc-us", vpc_cidr = "10.42.0.0/16", private_route_table_id = "rtb-us",
@@ -40,7 +36,7 @@ override_data {
   }
 }
 override_data {
-  target = data.terraform_remote_state.region["2"]
+  target = data.terraform_remote_state.region["ap"]
   values = {
     outputs = {
       region           = "ap-southeast-1", vpc_id = "vpc-ap", vpc_cidr = "10.43.0.0/16", private_route_table_id = "rtb-ap",
@@ -48,41 +44,124 @@ override_data {
     }
   }
 }
+override_data {
+  target = data.terraform_remote_state.region["sa"]
+  values = {
+    outputs = {
+      region           = "sa-east-1", vpc_id = "vpc-sa", vpc_cidr = "10.44.0.0/16", private_route_table_id = "rtb-sa",
+      internal_zone_id = "Z-SA", msk_bootstrap_brokers = "b-1.sa:9094"
+    }
+  }
+}
+override_data {
+  target = data.terraform_remote_state.region["me"]
+  values = {
+    outputs = {
+      region           = "me-central-1", vpc_id = "vpc-me", vpc_cidr = "10.45.0.0/16", private_route_table_id = "rtb-me",
+      internal_zone_id = "Z-ME", msk_bootstrap_brokers = "b-1.me:9094"
+    }
+  }
+}
+# ap's view: sa and me (later) asked when their links were applied.
+override_data {
+  target = data.aws_vpc_peering_connections.from_later["sa"]
+  values = { ids = ["pcx-ap-sa"] }
+}
+override_data {
+  target = data.aws_vpc_peering_connections.from_later["me"]
+  values = { ids = ["pcx-ap-me"] }
+}
 
-run "every_pair_linked" {
+run "middle_region_asks_earlier_accepts_later" {
   command = plan
 
   assert {
-    condition     = module.first_third.requester_peer == { vpc_id = "vpc-eu", peer_vpc_id = "vpc-ap", peer_region = "ap-southeast-1" }
-    error_message = "eu should ask ap to peer"
+    condition     = output.requests == { eu = { vpc_id = "vpc-ap", peer_vpc_id = "vpc-eu", peer_region = "eu-central-1" }, us = { vpc_id = "vpc-ap", peer_vpc_id = "vpc-us", peer_region = "us-east-1" } }
+    error_message = "ap should ask eu and us, the earlier regions"
   }
   assert {
-    condition     = module.second_third.routes == { "rtb-us" = "10.43.0.0/16", "rtb-ap" = "10.42.0.0/16" }
-    error_message = "us and ap should route to each other's range"
+    condition     = { for k, a in aws_vpc_peering_connection_accepter.from_later : k => a.vpc_peering_connection_id } == { sa = "pcx-ap-sa", me = "pcx-ap-me" }
+    error_message = "ap should accept sa's and me's requests"
   }
   assert {
-    condition     = module.first_second.zone_associations == { "Z-EU" = "vpc-us", "Z-US" = "vpc-eu" }
-    error_message = "eu and us should resolve each other's private names"
+    condition     = output.routes == { eu = "rtb-ap 10.41.0.0/16", us = "rtb-ap 10.42.0.0/16", sa = "rtb-ap 10.44.0.0/16", me = "rtb-ap 10.45.0.0/16" }
+    error_message = "ap should route to every other region's range"
   }
   assert {
-    condition     = output.mirror_sources == { eu = { us = "b-1.us:9094", ap = "b-1.ap:9094" }, us = { eu = "b-1.eu:9094", ap = "b-1.ap:9094" }, ap = { eu = "b-1.eu:9094", us = "b-1.us:9094" } }
-    error_message = "each region's MirrorMaker 2 should pull from the two others"
+    condition     = output.zone_associations == { eu = "Z-AP vpc-eu", us = "Z-AP vpc-us", sa = "Z-AP vpc-sa", me = "Z-AP vpc-me" }
+    error_message = "ap's private names should answer in every other VPC"
   }
   assert {
-    condition     = output.region_names == ["eu", "us", "ap"]
+    condition     = aws_vpc_peering_connection.to_earlier["eu"].tags.Name == "majid-prod-eu-ap" && aws_vpc_peering_connection_accepter.from_later["me"].tags.Name == "majid-prod-ap-me"
+    error_message = "links are named after their regions in the agreed order"
+  }
+  assert {
+    condition     = output.mirror_sources == { eu = "b-1.eu:9094", us = "b-1.us:9094", sa = "b-1.sa:9094", me = "b-1.me:9094" }
+    error_message = "ap's MirrorMaker 2 should pull from the four others"
+  }
+  assert {
+    condition     = output.region_names == ["eu", "us", "ap", "sa", "me"]
     error_message = "the order is the regions variable's"
   }
 }
 
+run "last_region_applied_first_only_asks" {
+  command = plan
+  variables {
+    this_region = "me"
+  }
+
+  assert {
+    condition     = length(aws_vpc_peering_connection_accepter.from_later) == 0 && keys(output.requests) == ["ap", "eu", "sa", "us"]
+    error_message = "me, applied first, should ask all four others and accept nothing"
+  }
+}
+
+run "first_region_only_accepts" {
+  command = plan
+  variables {
+    this_region = "eu"
+  }
+  override_data {
+    target = data.aws_vpc_peering_connections.from_later["us"]
+    values = { ids = ["pcx-eu-us"] }
+  }
+  override_data {
+    target = data.aws_vpc_peering_connections.from_later["ap"]
+    values = { ids = ["pcx-eu-ap"] }
+  }
+  override_data {
+    target = data.aws_vpc_peering_connections.from_later["sa"]
+    values = { ids = ["pcx-eu-sa"] }
+  }
+  override_data {
+    target = data.aws_vpc_peering_connections.from_later["me"]
+    values = { ids = ["pcx-eu-me"] }
+  }
+
+  assert {
+    condition     = length(output.requests) == 0 && length(aws_vpc_peering_connection_accepter.from_later) == 4
+    error_message = "eu, applied last, should accept all four requests and ask nothing"
+  }
+}
+
+run "missing_request_refused" {
+  command = plan
+  override_data {
+    target = data.aws_vpc_peering_connections.from_later["me"]
+    values = { ids = [] }
+  }
+  expect_failures = [terraform_data.requests_from_later]
+}
+
 run "overlapping_ranges_refused" {
   command = plan
-
   override_data {
-    target = data.terraform_remote_state.region["2"]
+    target = data.terraform_remote_state.region["me"]
     values = {
       outputs = {
-        region           = "ap-southeast-1", vpc_id = "vpc-ap", vpc_cidr = "10.42.128.0/17", private_route_table_id = "rtb-ap",
-        internal_zone_id = "Z-AP", msk_bootstrap_brokers = "b-1.ap:9094"
+        region           = "me-central-1", vpc_id = "vpc-me", vpc_cidr = "10.41.128.0/17", private_route_table_id = "rtb-me",
+        internal_zone_id = "Z-ME", msk_bootstrap_brokers = "b-1.me:9094"
       }
     }
   }
