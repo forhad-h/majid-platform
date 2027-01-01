@@ -22,6 +22,8 @@ RELEASE=${RELEASE:-majid}
 NS=${RELEASE_NAMESPACE:-default}
 TAG=${IMAGE_TAG:-dev}
 PKI=.tmp/pki
+WORK=.tmp/gateway-mtls-kind
+mkdir -p "$WORK"
 DEVICE=kind-van-https
 STRANGER=kind-van-unregistered
 
@@ -33,6 +35,8 @@ fail() {
   exit 1
 }
 ok() { echo "gateway mtls kind: ok: $*"; }
+# Any command that fails without its own message names itself.
+trap 'fail "line $LINENO failed: $BASH_COMMAND"' ERR
 kubectl config use-context "kind-$CLUSTER" >/dev/null
 
 # kind-demo's Secret has the layout the chart asks for: tls.crt and tls.key (the
@@ -68,7 +72,8 @@ kubectl -n "$NS" exec "deploy/$RELEASE-ingest-gateway" -c ingest-gateway -- sh -
 # A client outside the cluster, on the kind network: HTTPS with or without a
 # device certificate; prints the status code, or "handshake" when TLS failed.
 post() { # device-or-empty -> status
-  docker run --rm --network kind -v "$PWD/$PKI:/pki:ro" --entrypoint node "majid-services:$TAG" -e "
+  # As this user, who owns the keys (readable by their owner only).
+  docker run --rm --network kind --user "$(id -u):$(id -g)" -v "$PWD/$PKI:/pki:ro" --entrypoint node "majid-services:$TAG" -e "
     const fs = require('fs'), https = require('https');
     const who = '${1:-}';
     const req = https.request({ host: '$node_ip', port: $port, path: '/v1/telemetry', method: 'POST', servername: 'localhost',
@@ -77,7 +82,9 @@ post() { # device-or-empty -> status
       timeout: 10000 }, (res) => { res.resume(); console.log(res.statusCode); });
     req.on('error', () => console.log('handshake'));
     req.on('timeout', () => { console.log('timeout'); req.destroy(); });
-    req.end(JSON.stringify({ ts: new Date().toISOString(), lat: 47.39, lon: 8.52 }));" 2>/dev/null
+    req.end(JSON.stringify({ ts: new Date().toISOString(), lat: 47.39, lon: 8.52 }));" 2>"$WORK/post.err" || {
+    echo "client failed: $(tail -1 "$WORK/post.err")"
+  }
 }
 
 code=""
