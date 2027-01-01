@@ -64,13 +64,15 @@ forward() { # (re)starts the port-forward to the registry Service and waits for 
 }
 trap '[[ -n "$pf" ]] && kill "$pf" 2>/dev/null || true' EXIT
 forward
-node --import tsx scripts/registry-check.ts before "$URL" "$WORK/state.json" || fail "the platform's registry calls"
+curl -sS -X PUT -H 'content-type: application/vnd.schemaregistry.v1+json' -d '{"compatibility":"BACKWARD"}' "$URL/config/check-curl-value" >&2 || true
+echo >&2
+node --import tsx scripts/registry-check.ts before "$URL" "$WORK/state.json" || { cat "$WORK/port-forward.log" >&2; fail "the platform's registry calls"; }
 
 # One node gone (the highest, which a scale-down removes), the registry still answers.
 kubectl -n "$NS" scale statefulset schema-registry --replicas=2 >/dev/null
 kubectl -n "$NS" wait --for=delete pod/schema-registry-2 --timeout=120s >/dev/null || fail "schema-registry-2 did not stop"
 forward
-node --import tsx scripts/registry-check.ts after "$URL" "$WORK/state.json" || fail "the registry with a node gone"
+node --import tsx scripts/registry-check.ts after "$URL" "$WORK/state.json" || { cat "$WORK/port-forward.log" >&2; fail "the registry with a node gone"; }
 kubectl -n "$NS" scale statefulset schema-registry --replicas=3 >/dev/null
 kubectl -n "$NS" rollout status statefulset schema-registry --timeout=5m >/dev/null || fail "the third node did not come back"
 ok "the third node is back"

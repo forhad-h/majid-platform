@@ -36,8 +36,11 @@ const fail = (msg: string): never => {
   process.exit(1);
 };
 const inB = (id: number) => id >= blockB.first && id <= blockB.last;
+// Each run's schemas are its own (the package names the run): the registry keeps one
+// id per schema text across subjects.
+let runId = "";
 const proto = (name: string, fields: string[]) =>
-  ({ schema: `syntax = "proto3";\npackage check;\nmessage ${name} {\n${fields.map((f, i) => `  ${f} = ${i + 1};`).join("\n")}\n}\n`, schemaType: "PROTOBUF" }) as const;
+  ({ schema: `syntax = "proto3";\npackage check.r${runId};\nmessage ${name} {\n${fields.map((f, i) => `  ${f} = ${i + 1};`).join("\n")}\n}\n`, schemaType: "PROTOBUF" }) as const;
 const ids = async (registry: SchemaRegistryClient, subject: string) => {
   const out: number[] = [];
   for (const v of await registry.listVersions(subject)) out.push((await registry.getVersion(subject, v)).id);
@@ -47,9 +50,26 @@ const ids = async (registry: SchemaRegistryClient, subject: string) => {
 // A unique suffix, so the check can run again against the same registry.
 type State = { run: string; subjects: Record<string, number[]> };
 
+/** A direct call first, so a registry that can't be reached fails with its cause. */
+async function reachable() {
+  try {
+    await here.listSubjects();
+    await here.setCompatibility(`check-probe-value`, "BACKWARD");
+  } catch (e) {
+    const cause = (e as { cause?: unknown }).cause;
+    fail(`${url} did not answer: ${(e as Error).message}${cause ? ` (${String((cause as Error).message ?? cause)})` : ""}`);
+  }
+}
+
 async function before() {
+  await reachable();
   const run = Date.now().toString(36);
+  runId = run;
   const a = fakeRegistry("http://region-a");
+  // Region a holds what this registry holds, as the state mirror keeps regions in
+  // step (and a rerun against the same registry then meets no ids it has used).
+  const seeded = await copySchemas(here, a.client, { settle: true });
+  if (seeded.conflicts.length > 0) fail(`could not seed region a: ${JSON.stringify(seeded.conflicts)}`);
   const regions: RegionRegistry[] = [
     { region: "a", client: a.client, block: blockA, local: false },
     { region: "b", client: here, block: blockB, local: true },
@@ -102,7 +122,9 @@ async function before() {
 }
 
 async function after() {
+  await reachable();
   const state = JSON.parse(readFileSync(stateFile, "utf8")) as State;
+  runId = state.run;
   for (const [subject, expected] of Object.entries(state.subjects)) {
     const now = await ids(here, subject);
     if (JSON.stringify(now) !== JSON.stringify(expected)) fail(`${subject} holds ${JSON.stringify(now)}, held ${JSON.stringify(expected)} before`);
