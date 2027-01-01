@@ -277,6 +277,10 @@ jobs:
         env:
           IMAGE_TAG: ci
         run: scripts/registry-kind.sh
+      - name: The gateway as production runs it on kind (mTLS with mounted certificates, devices from outside the cluster)
+        env:
+          IMAGE_TAG: ci
+        run: scripts/gateway-mtls-kind.sh
       - name: Chaos Mesh report
         if: always()
         uses: actions/upload-artifact@v4

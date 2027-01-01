@@ -69,6 +69,15 @@ spec:
             - name: {{ $svc.healthPortEnv | default "HEALTH_PORT" }}
               value: {{ $svc.healthPort | quote }}
             {{- end }}
+            {{- with $svc.mtls }}{{ if .enabled }}
+            {{- if not .certSecret }}{{ fail (printf "services.%s.mtls.certSecret: a Secret with tls.crt, tls.key and ca.crt (the device CA)" $name) }}{{ end }}
+            {{- if not $svc.healthPort }}{{ fail (printf "services.%s.mtls needs healthPort: the probes can't present a device certificate" $name) }}{{ end }}
+            # mTLS: only clients with a certificate from the device CA get past the handshake.
+            - { name: GATEWAY_TLS, value: mtls }
+            - { name: GATEWAY_TLS_CERT, value: /etc/majid/gateway-tls/tls.crt }
+            - { name: GATEWAY_TLS_KEY, value: /etc/majid/gateway-tls/tls.key }
+            - { name: GATEWAY_TLS_CA, value: /etc/majid/gateway-tls/ca.crt }
+            {{- end }}{{ end }}
           {{- if $svc.port }}
           {{- /* With healthPort, the probes use that plain HTTP port (the main one may be mTLS). */}}
           {{- $probePort := ternary "health" "http" (not (empty $svc.healthPort)) }}
@@ -92,8 +101,29 @@ spec:
             periodSeconds: 10
           {{- end }}
           resources: {{- toYaml ($svc.resources | default $root.Values.resources) | nindent 12 }}
-          {{- include "majid.storeCaMount" $root | nindent 10 }}
-      {{- include "majid.storeCaVolume" $root | nindent 6 }}
+          {{- $mtls := and $svc.mtls $svc.mtls.enabled }}
+          {{- if or $root.Values.external.storeCaCert $mtls }}
+          volumeMounts:
+            {{- if $root.Values.external.storeCaCert }}
+            - { name: store-ca, mountPath: /etc/majid/store-ca, readOnly: true }
+            {{- end }}
+            {{- if $mtls }}
+            - { name: gateway-tls, mountPath: /etc/majid/gateway-tls, readOnly: true }
+            {{- end }}
+          {{- end }}
+      {{- if or $root.Values.external.storeCaCert $mtls }}
+      volumes:
+        {{- if $root.Values.external.storeCaCert }}
+        - name: store-ca
+          configMap:
+            name: {{ $root.Release.Name }}-store-ca
+        {{- end }}
+        {{- if $mtls }}
+        - name: gateway-tls
+          secret:
+            secretName: {{ $svc.mtls.certSecret }}
+        {{- end }}
+      {{- end }}
 {{- if $svc.port }}
 ---
 apiVersion: v1
@@ -111,9 +141,12 @@ spec:
   selector:
     app.kubernetes.io/instance: {{ $root.Release.Name }}
     app.kubernetes.io/name: {{ $name }}
+  {{- if and (eq ($svc.serviceType | default "ClusterIP") "LoadBalancer") $svc.serviceExternalTrafficPolicy }}
+  externalTrafficPolicy: {{ $svc.serviceExternalTrafficPolicy }}
+  {{- end }}
   ports:
     - name: http
-      port: {{ $svc.port }}
+      port: {{ $svc.servicePort | default $svc.port }}
       targetPort: http
     {{- if $svc.healthPort }}
     - name: health
