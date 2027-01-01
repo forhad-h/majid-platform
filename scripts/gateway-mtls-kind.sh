@@ -28,6 +28,7 @@ STRANGER=kind-van-unregistered
 fail() {
   echo "gateway mtls kind: FAIL: $*" >&2
   kubectl -n "$NS" get pods -l app.kubernetes.io/name=ingest-gateway -o wide >&2 || true
+  kubectl -n "$NS" describe pods -l app.kubernetes.io/name=ingest-gateway 2>/dev/null | grep -A6 '^Events:' >&2 || true
   kubectl -n "$NS" logs -l app.kubernetes.io/name=ingest-gateway --tail=20 --prefix >&2 || true
   exit 1
 }
@@ -38,10 +39,17 @@ kubectl config use-context "kind-$CLUSTER" >/dev/null
 # gateway's certificate for localhost, from scripts/dev-pki.sh) and ca.crt (the
 # device CA).
 kubectl -n "$NS" get secret majid-device-certs >/dev/null || fail "no majid-device-certs Secret (run scripts/kind-demo.sh first)"
+# The kind node has little CPU left by now, so the new gateway pod replaces the old
+# one rather than starting beside it, with small requests.
+kubectl -n "$NS" scale "deploy/$RELEASE-ingest-gateway" --replicas=0 >/dev/null
+kubectl -n "$NS" wait --for=delete pod -l app.kubernetes.io/name=ingest-gateway --timeout=120s >/dev/null 2>&1 || true
 helm upgrade "$RELEASE" deploy/helm/majid -n "$NS" --reuse-values \
+  --set services.ingest-gateway.resources.requests.cpu=20m --set services.ingest-gateway.resources.requests.memory=128Mi \
+  --set services.ingest-gateway.resources.limits.memory=768Mi \
   --set services.ingest-gateway.mtls.enabled=true --set services.ingest-gateway.mtls.certSecret=majid-device-certs \
   --set services.ingest-gateway.healthPort=9080 --set services.ingest-gateway.servicePort=8443 \
   --set services.ingest-gateway.serviceType=NodePort >/dev/null || fail "helm upgrade with mTLS"
+kubectl -n "$NS" scale "deploy/$RELEASE-ingest-gateway" --replicas=1 >/dev/null
 kubectl -n "$NS" rollout status "deploy/$RELEASE-ingest-gateway" --timeout=5m >/dev/null || fail "the gateway did not become ready with mTLS on"
 ok "the gateway is ready with mTLS on (probes on the plain health port)"
 
