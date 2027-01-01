@@ -52,8 +52,8 @@ The CI load test (16 users, 100 fixes a request) twice reached the 500 ms limit
 for its slowest 1% (517 ms and 601 ms). The cause was the producer, not the
 runner: the idempotent producer allows one request to a broker at a time, so
 every HTTP request's send queued behind the others. With 16 users, a request
-waited for up to 15 other sends, and one slow acknowledgement (Redpanda waits
-for fsync before it acknowledges, ADR 0004 update) held up all of them.
+waited for up to 15 other sends, and one slow acknowledgement (Redpanda writes each batch to disk before it
+acknowledges) held up all of them.
 
 The gateway now publishes through `CoalescingSender` from bayt-al-hikma 0.25.0
 (`bayt-al-hikma/produce`): the first request goes at once, and every request
