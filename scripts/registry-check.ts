@@ -8,7 +8,7 @@
  *             with a's id (an import with an explicit id); two versions copied
  *             from a keep their ids and versions; two histories that diverged
  *             (each side added its own version) settle on the same order here
- *             and at a.
+ *             and at a; the same schema under a second subject keeps its id.
  *   after   - (run once a node has been lost) every subject still holds the same
  *             ids, and a new registration still gets the next id in b's block.
  *
@@ -116,8 +116,15 @@ async function before() {
     fail(`${split} did not settle: here ${JSON.stringify(hereIds)}, at a ${JSON.stringify(aIds)}`);
   ok(`histories that diverged settle on the same three versions here and at a (${hereIds.join(", ")})`);
 
+  // 5. The same schema under a second subject keeps its one id (bayt-al-hikma 0.26.0;
+  // the registry refuses it another id).
+  const twin = `check-twin-${run}-value`;
+  const twinReg = await registerSchema(here, twin, proto("Alert", ["string id"]), "BACKWARD", regions);
+  if (twinReg.id !== reg.id) fail(`the schema ${alerts} holds as id ${reg.id} got id ${twinReg.id} under ${twin}`);
+  ok(`the same schema under a second subject keeps its id (${twinReg.id})`);
+
   const subjects: Record<string, number[]> = {};
-  for (const s of [TELEMETRY_SUBJECT, alerts, copied, split]) subjects[s] = await ids(here, s);
+  for (const s of [TELEMETRY_SUBJECT, alerts, copied, split, twin]) subjects[s] = await ids(here, s);
   writeFileSync(stateFile, JSON.stringify({ run, subjects } satisfies State));
 }
 

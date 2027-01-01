@@ -236,3 +236,14 @@ listener, so the gateway can serve `/healthz` and `/readyz` alone on a plain HTT
 port (`GATEWAY_HEALTH_PORT`, the chart's `services.ingest-gateway.healthPort`),
 which the probes then use too: with mTLS on, the probes on the main port could
 not pass. `terraform test` plans the record and check; nothing is applied.
+
+## Update 2027-01-02: one id for a schema two subjects share
+
+The production registry check found that a schema already registered under one
+subject couldn't be registered under a second: the region's next id from its
+block was refused, as Redpanda keeps one id per schema, and copying the second
+subject to another region was refused too, since Redpanda won't take an id it
+already uses again, even for the same schema. bayt-al-hikma 0.26.0 registers
+such a schema with the id it already has, and 0.27.0 copies it by version alone,
+which keeps that id. `scripts/registry-check.ts` now checks it against the
+production registry on kind.
