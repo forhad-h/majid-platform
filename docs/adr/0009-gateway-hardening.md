@@ -45,3 +45,26 @@ replica answers a retry, and rate limits.
   and topic ACLs (`fleet/${username}/telemetry`), a follow-up to this plan.
 - Revocation is by registry status, not CRLs or OCSP; a stolen certificate is
   stopped by revoking the device (or by the pin, once the device gets a new one).
+
+## Update 2027-01-01: requests that arrive during a send go together
+
+The CI load test (16 users, 100 fixes a request) twice reached the 500 ms limit
+for its slowest 1% (517 ms and 601 ms). The cause was the producer, not the
+runner: the idempotent producer allows one request to a broker at a time, so
+every HTTP request's send queued behind the others. With 16 users, a request
+waited for up to 15 other sends, and one slow acknowledgement (Redpanda waits
+for fsync before it acknowledges, ADR 0004 update) held up all of them.
+
+The gateway now publishes through `CoalescingSender` from bayt-al-hikma 0.25.0
+(`bayt-al-hikma/produce`): the first request goes at once, and every request
+that arrives while it is in flight goes in the next send, as one batch. A
+request now waits for at most the send in flight and its own, and each still
+gets its answer only once its fixes are acknowledged. On the 4-CPU sandbox the
+load test went from about 32,000 to about 41,000 fixes a second, with the
+median from 47 to 35 ms and the slowest 1% from about 72 to about 60 ms. The
+500 ms limit is unchanged.
+
+A CPU profile under load puts about 45% of the gateway's time in kafkajs's
+record encoding and key hashing, 25% in the gateway's own checks and 14% in
+the Protobuf encoding; those are the next places to look if more throughput
+is needed.

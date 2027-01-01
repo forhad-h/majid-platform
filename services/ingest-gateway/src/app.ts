@@ -11,7 +11,6 @@ import {
   type TelemetryEncoder,
   type TelemetryEvent,
 } from "@majid/contracts";
-import type { Producer } from "@majid/kafka";
 import type { TLSSocket } from "node:tls";
 import { normalizeFingerprint, type Device, type DeviceRegistry } from "@majid/devices";
 import type { IdempotencyStore, StoredResponse } from "./idempotency.ts";
@@ -78,7 +77,13 @@ export function parseInput(
 }
 
 export interface GatewayOptions {
-  producer: Pick<Producer, "send">;
+  /**
+   * Publishes a request's fixes; settles once they are acknowledged. main passes a
+   * CoalescingSender over the idempotent producer, so requests that arrive while a
+   * send is in flight go together in the next one instead of queueing behind each
+   * other (bayt-al-hikma/produce).
+   */
+  producer: { send(record: { topic: string; acks?: number; messages: { key: string; value: Buffer | string; headers?: Record<string, string> }[] }): Promise<unknown> };
   /** Kafka value encoding; v1 JSON unless main passes the registered Protobuf encoder. */
   encode?: TelemetryEncoder;
   idempotency: IdempotencyStore;
