@@ -6,31 +6,15 @@ terraform {
       version = "~> 6.0"
     }
   }
-  # Its own state, apart from the regions' (e.g. key majid/prod/regions.tfstate).
+  # One state per region's links, apart from the regions' (e.g. key
+  # majid/prod/regions-us.tfstate).
   backend "s3" {}
 }
 
-# One provider per region, in the agreed order (ADR 0016): three regions, as the
-# platform runs them. A fourth region adds a provider here and its pairs in main.tf.
+# This region's provider only: the stack is applied once per region (this_region),
+# so any number of regions needs no provider per region here.
 provider "aws" {
-  alias  = "first"
-  region = var.regions[0].region
-  default_tags {
-    tags = { Project = "majid", Environment = var.environment, ManagedBy = "terraform" }
-  }
-}
-
-provider "aws" {
-  alias  = "second"
-  region = var.regions[1].region
-  default_tags {
-    tags = { Project = "majid", Environment = var.environment, ManagedBy = "terraform" }
-  }
-}
-
-provider "aws" {
-  alias  = "third"
-  region = var.regions[2].region
+  region = [for r in var.regions : r.region if r.name == var.this_region][0]
   default_tags {
     tags = { Project = "majid", Environment = var.environment, ManagedBy = "terraform" }
   }

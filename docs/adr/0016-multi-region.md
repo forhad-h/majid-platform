@@ -165,7 +165,6 @@ a fourth adds a provider and its pairs. Peering suits three regions (three links
 Many more would call for a Transit Gateway. `terraform test` plans the links with
 mocked providers in CI. Nothing is applied: that needs an AWS account.
 
-
 ## Update 2027-01-01: the registry's load balancer in the chart
 
 Each region's schema registry is opened to the other regions by the chart
@@ -178,3 +177,19 @@ load balancer opened by mistake still stops at the pods. The chart refuses the
 Service without ranges. On kind the same Service is a NodePort, and the kind
 demo calls it from containers outside the cluster: one in the allowed range reads
 the subjects, one outside it gets no answer.
+
+## Update 2027-01-01: any number of regions
+
+Terraform gives no way to make providers from a list, so the three hand-written
+providers capped the links at three regions. `deploy/terraform/regions` is now
+applied once per region (`this_region`), with that region's provider only and a
+state of its own, after the regions and last region first. Each region asks every
+earlier region to peer and accepts every later region's request, which exists by
+then; each side adds its own route (a route to a request not yet accepted is
+inactive until it is) and shares its own private zone with every other VPC, since
+Route 53 is global. A missing request stops the apply with the order to follow.
+A new region goes at the end of the list: its stack, its links, then every
+earlier region's links again. Peering still means one link per pair, fine for the
+handful of regions a fleet like this needs; dozens would call for Transit
+Gateways. `terraform test` plans five regions from the first, a middle and the
+last region's side with a mocked provider. Nothing is applied.

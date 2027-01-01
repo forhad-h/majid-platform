@@ -282,9 +282,11 @@ describe("live gateway over WebSocket", () => {
       expect(await a.waitClosed()).toEqual({ code: 4401, reason: "sign in within 1 s" });
       await app!.close();
       const b = await open("required");
-      b.ws.send(JSON.stringify({ type: "auth", token: await issuer.token({ ttlSec: 1 }) }));
+      // Token expiry is in whole seconds, so a 1 s token issued late in a second
+      // can be expired by the time a slow runner checks it: 2 s leaves room.
+      b.ws.send(JSON.stringify({ type: "auth", token: await issuer.token({ ttlSec: 2 }) }));
       await b.next((m) => m.type === "signed_in");
-      expect(await b.waitClosed(3000)).toEqual({ code: 4401, reason: "token expired" });
+      expect(await b.waitClosed(4000)).toEqual({ code: 4401, reason: "token expired" });
     });
 
     it("refuses bad tokens and missing roles; optional lets anonymous watchers in", async () => {

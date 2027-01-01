@@ -1,6 +1,11 @@
-# The links between the three regions, applied after them (deploy/terraform/regions).
-#   terraform init -backend-config=env/prod-regions.s3.tfbackend
-#   terraform apply -var-file=prod.tfvars
+# The links between the regions, applied after them (deploy/terraform/regions),
+# once per region with its own state, last region first:
+#   for r in ap us eu; do
+#     terraform init -reconfigure -backend-config=env/prod-regions.s3.tfbackend -backend-config="key=majid/prod/regions-$r.tfstate"
+#     terraform apply -var-file=prod.tfvars -var this_region=$r
+#   done
+# A fourth region goes at the end of the list: apply its stack, then its links,
+# then the links of every earlier region again (they accept its request).
 environment = "prod"
 regions = [
   { name = "eu", region = "eu-central-1", state = { bucket = "REPLACE_WITH_STATE_BUCKET", key = "majid/prod-eu.tfstate", region = "eu-central-1" } },

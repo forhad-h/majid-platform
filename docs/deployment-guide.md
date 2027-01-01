@@ -108,11 +108,15 @@ Each region is its own stack from `deploy/terraform/aws`, with its own state, an
    `vpc_cidr` and `peer_cidrs` (`deploy/terraform/aws/prod-eu.tfvars.example`,
    `prod-us`, `prod-ap`). Apply each region with its own backend key. Kafka (9094)
    and the schema registry port (8081) then accept the other regions.
-2. Apply `deploy/terraform/regions` (`prod.tfvars.example`), which reads the
-   regions' states. Every pair of VPCs is peered with routes both ways, and each
-   region's private zone (`<environment>.internal`) answers in the other regions'
-   VPCs. Its `mirror_sources` output gives each region's MirrorMaker 2 the other
-   regions' Kafka bootstrap brokers, and `region_names` gives the order.
+2. Apply `deploy/terraform/regions` (`prod.tfvars.example`) once per region,
+   with `-var this_region=<name>` and a state of its own, last region first. It
+   reads every region's state; each region asks the earlier ones to peer and
+   accepts the later ones' requests, routes to every other range, and shares its
+   private zone (`<environment>.internal`) with every other VPC. Any number of
+   regions works this way: a new region goes at the end of the list, then its
+   links are applied, then every earlier region's again. Each apply's
+   `mirror_sources` output gives that region's MirrorMaker 2 the other regions'
+   Kafka bootstrap brokers, and `region_names` gives the order.
 3. Open each region's schema registry to the other regions with the chart's
    `crossRegionRegistry`: an internal NLB (AWS Load Balancer Controller) that
    accepts only the other regions' ranges (`from`, the region's `peer_cidrs`),

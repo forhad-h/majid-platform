@@ -36,7 +36,7 @@ if command -v terraform >/dev/null; then
   terraform -chdir=deploy/terraform/regions fmt -check -recursive
   terraform -chdir=deploy/terraform/regions init -backend=false -input=false >/dev/null
   terraform -chdir=deploy/terraform/regions validate
-  # Plans the links between three regions with mocked providers.
+  # Plans the links of five regions, from several regions' side, with a mocked provider.
   terraform -chdir=deploy/terraform/regions test
   terraform -chdir=deploy/terraform/vault-config fmt -check -recursive
   terraform -chdir=deploy/terraform/vault-config init -backend=false -input=false >/dev/null
