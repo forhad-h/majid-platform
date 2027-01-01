@@ -11,7 +11,8 @@ infra:
   enabled: false
 external:
   # Fill from `terraform output` (msk_bootstrap_brokers, redis_url, clickhouse_url,
-  # and store_ca_cert as storeCaCert); the schema registry runs separately.
+  # and store_ca_cert as storeCaCert); the schema registry is the one
+  # deploy/terraform/aws installs in the data namespace (deploy/helm/schema-registry).
   # The store passwords (the stores_secret_arn secret) go into the Vault path
   # below; database users come from Vault itself (secrets.vault.database).
   kafkaBrokers: REPLACE_WITH_MSK_BOOTSTRAP_BROKERS

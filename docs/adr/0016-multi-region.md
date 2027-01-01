@@ -193,3 +193,26 @@ earlier region's links again. Peering still means one link per pair, fine for th
 handful of regions a fleet like this needs; dozens would call for Transit
 Gateways. `terraform test` plans five regions from the first, a middle and the
 last region's side with a mocked provider. Nothing is applied.
+
+## Update 2027-01-02: the production schema registry
+
+Nothing installed the registry each region's services and state mirror use, so
+`deploy/terraform/aws` now installs one in the data namespace from
+`deploy/helm/schema-registry`: Redpanda's registry on three Redpanda nodes that
+hold only the registry's `_schemas` topic, with three copies, acknowledging only
+once on disk. Redpanda's because the platform relies on how it behaves: explicit
+ids taken on import without a mode switch, an id it already holds refused, soft
+then permanent deletes (ids per region and histories settling, above). Confluent's
+registry needs IMPORT mode per subject for explicit ids, and the others weren't
+tested; MSK has no registry. The nodes get a `redpanda.yaml` of their own: without
+one, rpk starts in developer mode, which skips fsync. EKS also had no volume
+driver, so Vault's Raft storage and these nodes could never get disks; the EBS CSI
+add-on (through Pod Identity) and an encrypted gp3 default class fix both.
+
+`scripts/registry-kind.sh` installs the chart on kind in CI and runs the
+platform's registry calls against it (`scripts/registry-check.ts`, as region b of
+two): the telemetry schema registered with an id from b's block while a is down, a
+schema registered at a arriving with a's id, two copied versions keeping their ids,
+two diverged histories settling on the same three versions; then, with one node
+gone, every subject holds the same ids and a new schema still registers. A pod of
+the majid namespace reaches the registry, one of another namespace doesn't.

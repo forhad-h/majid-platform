@@ -128,3 +128,9 @@ variable "vault_chart_version" {
   type        = string
   default     = "0.29.1"
 }
+
+variable "schema_registry_storage" {
+  description = "Disk for each of the schema registry's three nodes (schemas are small; the log keeps every version)."
+  type        = string
+  default     = "10Gi"
+}

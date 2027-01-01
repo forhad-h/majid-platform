@@ -1,0 +1,29 @@
+# One region's schema registry (ADR 0016, update of 2027-01-02): Redpanda's
+# registry, the one the platform is built and tested against (ids per region,
+# explicit ids on import, soft then permanent deletes), on three Redpanda nodes of
+# their own that hold only the `_schemas` topic, three copies of it. The majid
+# chart reaches it at http://schema-registry.<namespace>.svc:8081 (the prod
+# overlay's external.schemaRegistryUrl). Installed by deploy/terraform/aws into
+# the data namespace:
+#   helm install schema-registry deploy/helm/schema-registry -n data
+image: redpandadata/redpanda:v24.2.7
+replicas: 3
+# Redpanda's own memory (--memory; it refuses to start below 1G outside
+# developer mode); the container's limit leaves headroom.
+redpandaMemory: 1G
+resources:
+  requests: { cpu: 500m, memory: 1536Mi }
+  limits: { memory: 1536Mi }
+storage:
+  size: 10Gi
+  # Empty: the cluster's default class (gp3, encrypted, from deploy/terraform/aws).
+  storageClass: ""
+# Who may call the registry (8081): the platform's namespaces. The other regions
+# come in through the majid chart's crossRegionRegistry, which adds its own policy.
+networkPolicy:
+  enabled: true
+  clientNamespaces: [majid]
+  # Extra NetworkPolicyPeers allowed on 8081, e.g. a CI job's namespace.
+  from: []
+# Spread the nodes over zones, and keep two of three up through node drains.
+topologySpreadKey: topology.kubernetes.io/zone
