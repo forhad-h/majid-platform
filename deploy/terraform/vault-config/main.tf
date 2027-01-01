@@ -30,6 +30,7 @@ terraform {
 provider "vault" {}
 
 resource "vault_mount" "secret" {
+  depends_on  = [vault_audit.file]
   path        = "secret"
   type        = "kv"
   options     = { version = "2" }
@@ -37,8 +38,9 @@ resource "vault_mount" "secret" {
 }
 
 resource "vault_policy" "majid" {
-  name   = "majid"
-  policy = <<-POLICY
+  depends_on = [vault_audit.file]
+  name       = "majid"
+  policy     = <<-POLICY
     # The services read their own environment's secrets, and nothing else.
     path "${vault_mount.secret.path}/data/majid/${var.environment}" {
       capabilities = ["read"]
@@ -51,7 +53,8 @@ resource "vault_policy" "majid" {
 }
 
 resource "vault_auth_backend" "kubernetes" {
-  type = "kubernetes"
+  depends_on = [vault_audit.file]
+  type       = "kubernetes"
 }
 
 # Vault runs in the same cluster, so it checks pods' tokens with its own service
@@ -71,6 +74,10 @@ resource "vault_kubernetes_auth_backend_role" "majid" {
   token_max_ttl                    = 86400
 }
 
+# The audit device comes first: a request answered while it is being enabled can
+# take effect yet fail its audit, so Vault answers with an error, the provider
+# tries again and finds its own mount ("path is already in use"). Everything else
+# depends on it.
 resource "vault_audit" "file" {
   type = "file"
   options = {
@@ -82,6 +89,7 @@ resource "vault_audit" "file" {
 # one, renews its lease, and before the user expires fetches a new one; the
 # service restarts to use it (MAJID_SECRETS_FILE in the chart).
 resource "vault_mount" "database" {
+  depends_on  = [vault_audit.file]
   count       = var.database_address == "" ? 0 : 1
   path        = "database"
   type        = "database"

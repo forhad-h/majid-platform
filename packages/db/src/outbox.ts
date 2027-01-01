@@ -15,19 +15,31 @@ export interface OutboxMessage {
   headers?: Record<string, string>;
 }
 
-/** Runs `fn` in one transaction on its own client; rolls back if it throws. */
-export async function withTransaction<T>(pool: pg.Pool, fn: (client: pg.PoolClient) => Promise<T>): Promise<T> {
-  const client = await pool.connect();
-  try {
-    await client.query("BEGIN");
-    const out = await fn(client);
-    await client.query("COMMIT");
-    return out;
-  } catch (e) {
-    await client.query("ROLLBACK").catch(() => {});
-    throw e;
-  } finally {
-    client.release();
+/**
+ * Runs `fn` in one transaction on its own client; rolls back if it throws. A
+ * transaction Postgres ends to break a deadlock or a serialization conflict
+ * (40P01, 40001) is run again from the start, up to `attempts` times in all:
+ * two writers touching the same rows in a different order (a change made here
+ * and the same change arriving from another region at once) is not an error for
+ * the caller. `fn` must only work in the database, so running it again is safe.
+ */
+export async function withTransaction<T>(pool: pg.Pool, fn: (client: pg.PoolClient) => Promise<T>, attempts = 4): Promise<T> {
+  for (let attempt = 1; ; attempt++) {
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+      const out = await fn(client);
+      await client.query("COMMIT");
+      return out;
+    } catch (e) {
+      await client.query("ROLLBACK").catch(() => {});
+      const code = (e as { code?: unknown } | null)?.code;
+      if (attempt >= attempts || (code !== "40P01" && code !== "40001")) throw e;
+    } finally {
+      client.release();
+    }
+    // A short, random pause, so the two don't meet again at once.
+    await new Promise((r) => setTimeout(r, 20 * attempt + Math.random() * 50));
   }
 }
 
