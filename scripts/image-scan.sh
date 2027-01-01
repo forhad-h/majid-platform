@@ -24,6 +24,9 @@ trivy() {
     "$TRIVY_IMAGE" "$@"
 }
 
+# The vulnerability database, once (the SBOM step doesn't need it, the scans do).
+trivy image --quiet --download-db-only
+
 failed=0
 for image in "$@"; do
   name=$(basename "${image%%:*}")
