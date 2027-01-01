@@ -169,6 +169,10 @@ kind-up: ## Create the local kind cluster
 kind-demo: ## Build the images, helm install on kind, and send one fix from the gateway to the query API
 	scripts/kind-demo.sh
 
+.PHONY: gateway-mtls-kind
+gateway-mtls-kind: ## The gateway with mTLS as production runs it, on the kind cluster from make kind-demo
+	scripts/gateway-mtls-kind.sh
+
 .PHONY: registry-kind
 registry-kind: ## The production schema registry on the kind cluster from make kind-demo: the platform's registry calls, a node lost
 	scripts/registry-kind.sh

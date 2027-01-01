@@ -78,11 +78,20 @@ In `deploy/kustomize/overlays/prod/values.yaml`, replace the placeholders:
 `redis_url`), the schema registry, ClickHouse and MQTT addresses, the ingress host
 and `otel.endpoint`. `KAFKA_SSL: "true"` is already set for MSK.
 
-Device identity: the gateway terminates mTLS itself (`GATEWAY_TLS=mtls`, files in
-`GATEWAY_TLS_DIR`). Put the gateway certificate, its key and your device CA in a
-Secret mounted there, and route device traffic to the gateway with TLS passthrough
-(a Network Load Balancer, or an ingress in passthrough mode), not through a
-TLS-terminating ingress. Register each device in every region it may reach:
+Device identity: the gateway terminates mTLS itself. The prod overlay turns it on
+(`services.ingest-gateway.mtls`) and puts the gateway behind an internet-facing
+NLB that passes TLS through: devices on 8443, and on 9080 the plain `/readyz` that
+the probes and Route 53's health checks use. Before the first sync, create the
+Secret it mounts, with the gateway's certificate for the name devices use (for
+example `ingest.example.com`), its key, and your device CA:
+
+```bash
+kubectl -n majid create secret generic majid-gateway-tls \
+  --from-file=tls.crt=gateway.crt --from-file=tls.key=gateway.key --from-file=ca.crt=device-ca.crt
+```
+
+CI runs the gateway this way on kind (`scripts/gateway-mtls-kind.sh`). Register
+each device in every region it may reach:
 
 ```bash
 DATABASE_URL=... npm run devices -- add van-0001 --source fleet-http --pin <certificate sha256> --public-key <ed25519 public key, base64>

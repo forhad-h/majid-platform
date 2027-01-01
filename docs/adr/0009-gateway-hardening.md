@@ -68,3 +68,18 @@ A CPU profile under load puts about 45% of the gateway's time in kafkajs's
 record encoding and key hashing, 25% in the gateway's own checks and 14% in
 the Protobuf encoding; those are the next places to look if more throughput
 is needed.
+
+## Update 2027-01-02: mTLS on in the production settings
+
+The gateway's mTLS listener existed, but the prod overlay never turned it on or
+mounted its certificates, and with it on the probes could not have passed (they
+can't present a device certificate). The chart now has
+`services.ingest-gateway.mtls` (the certificates from a Secret: tls.crt, tls.key,
+ca.crt), which needs `healthPort` so the probes ask the plain health port, and
+`servicePort`; the prod overlay turns it on behind an internet-facing NLB that
+passes TLS through (8443 for devices, 9080 for the health checks).
+`scripts/gateway-mtls-kind.sh` runs it that way in CI, on kind, calling from
+outside the cluster: a registered, pinned device's fix is accepted and reaches the
+query API, a certificate from the CA whose device isn't registered gets 403, a
+client without a certificate doesn't get past the handshake, and the health port
+answers `/readyz` in plain HTTP.

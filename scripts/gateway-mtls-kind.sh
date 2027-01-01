@@ -1,0 +1,100 @@
+#!/usr/bin/env bash
+# The gateway as the production settings run it (deploy/kustomize/overlays/prod:
+# services.ingest-gateway.mtls, healthPort, servicePort), on the kind cluster from
+# scripts/kind-demo.sh: its own mTLS listener with the certificates mounted from a
+# Secret, reached from outside the cluster through a NodePort standing in for the
+# NLB. Checks:
+#   - the gateway becomes ready with mTLS on (its probes use the plain health port);
+#   - a registered device with a certificate from the device CA, pinned, gets its
+#     fix accepted, and the fix reaches the query API;
+#   - a certificate from the CA whose device isn't registered is refused (403);
+#   - a client without a certificate doesn't get past the handshake;
+#   - the health port answers /readyz in plain HTTP from outside, as Route 53 asks it.
+#
+#   scripts/kind-demo.sh && scripts/gateway-mtls-kind.sh
+#
+# Needs docker, kind, helm, kubectl and openssl. Leaves the release's gateway on mTLS.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+CLUSTER=${KIND_CLUSTER:-majid}
+RELEASE=${RELEASE:-majid}
+NS=${RELEASE_NAMESPACE:-default}
+TAG=${IMAGE_TAG:-dev}
+PKI=.tmp/pki
+DEVICE=kind-van-https
+STRANGER=kind-van-unregistered
+
+fail() {
+  echo "gateway mtls kind: FAIL: $*" >&2
+  kubectl -n "$NS" get pods -l app.kubernetes.io/name=ingest-gateway -o wide >&2 || true
+  kubectl -n "$NS" logs -l app.kubernetes.io/name=ingest-gateway --tail=20 --prefix >&2 || true
+  exit 1
+}
+ok() { echo "gateway mtls kind: ok: $*"; }
+kubectl config use-context "kind-$CLUSTER" >/dev/null
+
+# kind-demo's Secret has the layout the chart asks for: tls.crt and tls.key (the
+# gateway's certificate for localhost, from scripts/dev-pki.sh) and ca.crt (the
+# device CA).
+kubectl -n "$NS" get secret majid-device-certs >/dev/null || fail "no majid-device-certs Secret (run scripts/kind-demo.sh first)"
+helm upgrade "$RELEASE" deploy/helm/majid -n "$NS" --reuse-values \
+  --set services.ingest-gateway.mtls.enabled=true --set services.ingest-gateway.mtls.certSecret=majid-device-certs \
+  --set services.ingest-gateway.healthPort=9080 --set services.ingest-gateway.servicePort=8443 \
+  --set services.ingest-gateway.serviceType=NodePort >/dev/null || fail "helm upgrade with mTLS"
+kubectl -n "$NS" rollout status "deploy/$RELEASE-ingest-gateway" --timeout=5m >/dev/null || fail "the gateway did not become ready with mTLS on"
+ok "the gateway is ready with mTLS on (probes on the plain health port)"
+
+node_ip=$(docker inspect "$CLUSTER-control-plane" -f '{{with index .NetworkSettings.Networks "kind"}}{{.IPAddress}}{{end}}')
+port=$(kubectl -n "$NS" get svc "$RELEASE-ingest-gateway" -o jsonpath='{.spec.ports[?(@.name=="http")].nodePort}')
+health=$(kubectl -n "$NS" get svc "$RELEASE-ingest-gateway" -o jsonpath='{.spec.ports[?(@.name=="health")].nodePort}')
+[[ -n "$node_ip" && -n "$port" && -n "$health" ]] || fail "could not find the node's address and the gateway's node ports"
+
+# Two device certificates from the CA: one registered and pinned, one not.
+for d in "$DEVICE" "$STRANGER"; do [[ -f "$PKI/devices/$d.crt" ]] || scripts/dev-pki.sh device "$d" >/dev/null; done
+pin=$(openssl x509 -in "$PKI/devices/$DEVICE.crt" -noout -fingerprint -sha256 | cut -d= -f2)
+kubectl -n "$NS" exec "deploy/$RELEASE-ingest-gateway" -c ingest-gateway -- sh -c \
+  "[ -f /vault/secrets/env ] && . /vault/secrets/env; exec node --import tsx services/ingest-gateway/src/cli/devices.ts add $DEVICE --source fleet-http --pin $pin --actor kind-mtls" >/dev/null ||
+  fail "could not register $DEVICE"
+
+# A client outside the cluster, on the kind network: HTTPS with or without a
+# device certificate; prints the status code, or "handshake" when TLS failed.
+post() { # device-or-empty -> status
+  docker run --rm --network kind -v "$PWD/$PKI:/pki:ro" --entrypoint node "majid-services:$TAG" -e "
+    const fs = require('fs'), https = require('https');
+    const who = '${1:-}';
+    const req = https.request({ host: '$node_ip', port: $port, path: '/v1/telemetry', method: 'POST', servername: 'localhost',
+      ca: fs.readFileSync('/pki/device-ca.crt'), headers: { 'content-type': 'application/json' },
+      ...(who ? { cert: fs.readFileSync('/pki/devices/' + who + '.crt'), key: fs.readFileSync('/pki/devices/' + who + '.key') } : {}),
+      timeout: 10000 }, (res) => { res.resume(); console.log(res.statusCode); });
+    req.on('error', () => console.log('handshake'));
+    req.on('timeout', () => { console.log('timeout'); req.destroy(); });
+    req.end(JSON.stringify({ ts: new Date().toISOString(), lat: 47.39, lon: 8.52 }));" 2>/dev/null
+}
+
+code=""
+for _ in $(seq 1 10); do code=$(post "$DEVICE"); [[ "$code" == 202 ]] && break; sleep 2; done
+[[ "$code" == 202 ]] || fail "the registered device's fix got $code, not 202"
+ok "a registered, pinned device's fix is accepted over mTLS from outside the cluster"
+[[ "$(post "$STRANGER")" == 403 ]] || fail "a certificate whose device isn't registered was not refused with 403"
+ok "a certificate from the CA whose device isn't registered is refused (403)"
+[[ "$(post "")" == handshake ]] || fail "a client without a certificate got past the handshake"
+ok "a client without a certificate doesn't get past the handshake"
+
+ready=$(docker run --rm --network kind --entrypoint node "majid-services:$TAG" -e "
+  fetch('http://$node_ip:$health/readyz', { signal: AbortSignal.timeout(5000) })
+    .then(async (r) => console.log(r.status, await r.text())).catch((e) => console.log('error', e.message));" 2>/dev/null)
+[[ "$ready" == 200* ]] || fail "the health port answered: $ready"
+ok "the health port answers /readyz in plain HTTP from outside ($ready)"
+
+kubectl -n "$NS" port-forward "svc/$RELEASE-query-api" 18090:8090 >/dev/null 2>&1 &
+pf=$!
+trap 'kill $pf 2>/dev/null || true' EXIT
+found=""
+for _ in $(seq 1 30); do
+  found=$(curl -fsS "http://127.0.0.1:18090/v1/assets/latest?bbox=8.5,47.3,8.6,47.4" 2>/dev/null || true)
+  grep -q "\"asset_key\":\"fleet-http:$DEVICE\"" <<<"$found" && break
+  sleep 2
+done
+grep -q "\"asset_key\":\"fleet-http:$DEVICE\"" <<<"$found" || fail "the device's fix never reached the query API"
+ok "the device's fix reached the query API as fleet-http:$DEVICE"

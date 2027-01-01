@@ -88,7 +88,27 @@ web:
     issuer: REPLACE_WITH_OIDC_ISSUER
 
 services:
-  ingest-gateway: { replicas: 3 }
+  ingest-gateway:
+    replicas: 3
+    # Devices reach the gateway's own mTLS listener (ADR 0009) through an
+    # internet-facing NLB that passes TLS through: 8443 for devices, 9080 for the
+    # plain /readyz that the probes and Route 53's health checks ask
+    # (deploy/terraform/regions public_dns). The Secret holds the gateway's
+    # certificate (for the public name devices use, e.g. ingest.example.com), its
+    # key and the device CA: see docs/deployment-guide.md, step 4.
+    healthPort: 9080
+    servicePort: 8443
+    mtls:
+      enabled: true
+      certSecret: majid-gateway-tls
+    serviceType: LoadBalancer
+    serviceAnnotations:
+      service.beta.kubernetes.io/aws-load-balancer-type: external
+      service.beta.kubernetes.io/aws-load-balancer-scheme: internet-facing
+      service.beta.kubernetes.io/aws-load-balancer-nlb-target-type: ip
+      service.beta.kubernetes.io/aws-load-balancer-healthcheck-port: "9080"
+      service.beta.kubernetes.io/aws-load-balancer-healthcheck-path: /readyz
+      service.beta.kubernetes.io/aws-load-balancer-healthcheck-protocol: HTTP
   query-api: { replicas: 3 }
   live-gateway: { replicas: 2 }
   telemetry-writer: { replicas: 3 }

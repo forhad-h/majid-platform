@@ -204,6 +204,18 @@ services:
     # public_dns). Empty: probes use the main port.
     healthPort: null
     healthPortEnv: GATEWAY_HEALTH_PORT
+    # Device identity at the gateway itself (ADR 0009): HTTPS that takes only
+    # clients with a certificate from the device CA, then only registered, active
+    # devices (and the pinned certificate, when pinned). certSecret names a Secret
+    # with tls.crt and tls.key (the gateway's certificate) and ca.crt (the device
+    # CA). Needs healthPort, since the probes can't present a device certificate.
+    # Devices need TLS passthrough to it (a TCP load balancer: serviceType and
+    # serviceAnnotations), never a TLS-terminating ingress.
+    mtls:
+      enabled: false
+      certSecret: ""
+    # The Service's port when it differs from the container's (devices on 8443).
+    servicePort: null
     env: {}
   telemetry-writer:
     enabled: true
