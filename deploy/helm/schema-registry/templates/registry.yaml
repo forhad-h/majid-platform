@@ -1,0 +1,191 @@
+{{- $peers := printf "%s-peers" .Release.Name }}
+{{- $seeds := list }}
+{{- range $i := until (int .Values.replicas) }}
+{{- $seeds = append $seeds (printf "%s-%d.%s.%s.svc.cluster.local:33145" $.Release.Name $i $peers $.Release.Namespace) }}
+{{- end }}
+# Cluster settings applied once, when the three nodes first form the cluster:
+# three copies of every topic (the registry's _schemas), and an acknowledgement
+# only once a write is on disk.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Release.Name }}-bootstrap
+  labels: {{- include "sr.labels" . | nindent 4 }}
+data:
+  # Without a redpanda.yaml, rpk starts in developer mode (no fsync before an
+  # acknowledgement), so the nodes get this one; rpk adds the addresses.
+  redpanda.yaml: |
+    redpanda:
+      data_directory: /var/lib/redpanda/data
+      empty_seed_starts_cluster: false
+      developer_mode: false
+    rpk:
+      overprovisioned: true
+    pandaproxy: {}
+    schema_registry: {}
+  .bootstrap.yaml: |
+    default_topic_replications: {{ min 3 (int .Values.replicas) }}
+    write_caching_default: "false"
+    auto_create_topics_enabled: false
+---
+# The nodes find each other here (RPC 33145, Kafka 9092 for the registry's own topic).
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $peers }}
+  labels: {{- include "sr.labels" . | nindent 4 }}
+spec:
+  clusterIP: None
+  publishNotReadyAddresses: true
+  selector: {{- include "sr.selector" . | nindent 4 }}
+  ports:
+    - { name: rpc, port: 33145 }
+    - { name: kafka, port: 9092 }
+    - { name: admin, port: 9644 }
+---
+# The registry, for the platform: http://<release>.<namespace>.svc:8081.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .Release.Name }}
+  labels: {{- include "sr.labels" . | nindent 4 }}
+spec:
+  selector: {{- include "sr.selector" . | nindent 4 }}
+  ports:
+    - { name: http, port: 8081 }
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ .Release.Name }}
+  labels: {{- include "sr.labels" . | nindent 4 }}
+spec:
+  serviceName: {{ $peers }}
+  replicas: {{ .Values.replicas }}
+  # All nodes start together: none forms a cluster alone (empty_seed_starts_cluster off).
+  podManagementPolicy: Parallel
+  selector:
+    matchLabels: {{- include "sr.selector" . | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- include "sr.labels" . | nindent 8 }}
+      annotations:
+        checksum/bootstrap: {{ .Values | toJson | sha256sum | trunc 16 }}
+    spec:
+      terminationGracePeriodSeconds: 60
+      securityContext:
+        fsGroup: 101
+        runAsUser: 101
+        runAsGroup: 101
+        runAsNonRoot: true
+        seccompProfile: { type: RuntimeDefault }
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: {{ .Values.topologySpreadKey }}
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels: {{- include "sr.selector" . | nindent 14 }}
+      initContainers:
+        # rpk rewrites redpanda.yaml with the addresses, so both files go into a
+        # writable directory rather than the read-only ConfigMap mount.
+        - name: config
+          image: {{ .Values.image }}
+          command: [sh, -c, "cp /bootstrap/redpanda.yaml /bootstrap/.bootstrap.yaml /etc/redpanda/"]
+          securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: [ALL] } }
+          volumeMounts:
+            - { name: bootstrap, mountPath: /bootstrap }
+            - { name: config, mountPath: /etc/redpanda }
+      containers:
+        - name: redpanda
+          image: {{ .Values.image }}
+          env:
+            - name: POD_NAME
+              valueFrom: { fieldRef: { fieldPath: metadata.name } }
+          args:
+            - redpanda
+            - start
+            - --smp=1
+            - --memory={{ .Values.redpandaMemory }}
+            - --reserve-memory=0M
+            - --overprovisioned
+            - --seeds={{ join "," $seeds }}
+            - --rpc-addr=0.0.0.0:33145
+            - --advertise-rpc-addr=$(POD_NAME).{{ $peers }}.{{ .Release.Namespace }}.svc.cluster.local:33145
+            - --kafka-addr=internal://0.0.0.0:9092
+            - --advertise-kafka-addr=internal://$(POD_NAME).{{ $peers }}.{{ .Release.Namespace }}.svc.cluster.local:9092
+            - --schema-registry-addr=internal://0.0.0.0:8081
+            - --pandaproxy-addr=internal://127.0.0.1:8082
+          ports:
+            - { name: http, containerPort: 8081 }
+            - { name: rpc, containerPort: 33145 }
+            - { name: kafka, containerPort: 9092 }
+            - { name: admin, containerPort: 9644 }
+          # Ready once this node serves the registry; up while its admin API answers.
+          readinessProbe:
+            httpGet: { path: /subjects, port: 8081 }
+            periodSeconds: 5
+            failureThreshold: 3
+          livenessProbe:
+            httpGet: { path: /v1/status/ready, port: 9644 }
+            initialDelaySeconds: 60
+            periodSeconds: 10
+            failureThreshold: 6
+          resources: {{- toYaml .Values.resources | nindent 12 }}
+          securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: [ALL] } }
+          volumeMounts:
+            - { name: data, mountPath: /var/lib/redpanda/data }
+            - { name: config, mountPath: /etc/redpanda }
+      volumes:
+        - name: bootstrap
+          configMap: { name: {{ .Release.Name }}-bootstrap }
+        - name: config
+          emptyDir: {}
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: [ReadWriteOnce]
+        {{- with .Values.storage.storageClass }}
+        storageClassName: {{ . }}
+        {{- end }}
+        resources:
+          requests:
+            storage: {{ .Values.storage.size }}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ .Release.Name }}
+  labels: {{- include "sr.labels" . | nindent 4 }}
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels: {{- include "sr.selector" . | nindent 6 }}
+{{- if .Values.networkPolicy.enabled }}
+---
+# The nodes talk among themselves; the registry answers the platform's namespaces.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ .Release.Name }}
+  labels: {{- include "sr.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels: {{- include "sr.selector" . | nindent 6 }}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels: {{- include "sr.selector" . | nindent 14 }}
+    - ports:
+        - { port: 8081, protocol: TCP }
+      from:
+        {{- range .Values.networkPolicy.clientNamespaces }}
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ . }}
+        {{- end }}
+        {{- with .Values.networkPolicy.from }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+{{- end }}

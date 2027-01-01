@@ -16,7 +16,7 @@ the test of this guide.
 | A container registry (GHCR by default) | the two images | `deploy/kustomize/overlays/prod/values.yaml` |
 | TimescaleDB (managed, such as Timescale Cloud, or self-run) with PostGIS and h3 | positions and history | `DATABASE_URL` |
 | ClickHouse (managed or self-run) | 400-day analytics | `CLICKHOUSE_URL` |
-| A schema registry (Redpanda's, Confluent's or Apicurio) | v2 Protobuf telemetry | `SCHEMA_REGISTRY_URL` |
+| A schema registry: Redpanda's, which `deploy/terraform/aws` installs in the data namespace (`deploy/helm/schema-registry`, three nodes) | v2 Protobuf telemetry, ids shared across regions | `SCHEMA_REGISTRY_URL` |
 | An MQTT broker (EMQX) if vehicles use MQTT, with an mTLS listener on the device CA and HTTP authentication and authorization pointed at `http://<release>-mqtt-bridge:8096/mqtt/authn` and `/mqtt/authz` | the fleet bridge | `MQTT_URL`, `networkPolicy.mqttAuthFrom` |
 | HashiCorp Vault with the Kubernetes auth method | `DATABASE_URL`, `CLICKHOUSE_PASSWORD`, and for the MQTT bridge `MQTT_SERVICE_USERS` and `MQTT_BRIDGE_PASSWORD` | the chart's `secrets.vault` |
 | Argo CD | GitOps sync of the overlays | `deploy/argocd` |
@@ -24,8 +24,10 @@ the test of this guide.
 | An OIDC provider (Keycloak, Auth0, Entra ID, Cognito) with a `majid-api` audience, `dispatcher` / `admin` roles and a public `majid-web` client (code flow with PKCE, redirect `https://<map host>/auth/callback`); `infra/keycloak/majid-realm.json` is the dev pattern | sign-in on the map and the query API, so the audit log records who changed what | `OIDC_ISSUER`, `QUERY_API_AUTH` in the overlay's `config`; `web.oidc.issuer` for the map (read at start) |
 | A device CA you control | mTLS device identity | the gateway's `GATEWAY_TLS_*` |
 
-TimescaleDB, ClickHouse, the schema registry, EMQX and Vault are not in the
-Terraform yet; bring them up with your usual tooling before the chart.
+`deploy/terraform/aws` brings up TimescaleDB, ClickHouse, Vault and the schema
+registry with the network, EKS (with the EBS CSI driver and a gp3 default storage
+class for the pods that keep data), MSK and ElastiCache. EMQX is not in it yet;
+bring it up with your usual tooling before the chart.
 
 ## 1. Infrastructure (Terraform)
 
@@ -169,6 +171,6 @@ mirror.
 
 ## Not covered yet
 
-- The schema registry and EMQX in Terraform (TimescaleDB, ClickHouse and Vault are in it).
+- EMQX in Terraform (TimescaleDB, ClickHouse, Vault and the schema registry are in it).
 - A health-checked DNS record (Route 53 failover) for clients that can't fail over themselves.
 - Outbound network policies, and an image signing and scanning step.

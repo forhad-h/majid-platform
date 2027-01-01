@@ -169,6 +169,10 @@ kind-up: ## Create the local kind cluster
 kind-demo: ## Build the images, helm install on kind, and send one fix from the gateway to the query API
 	scripts/kind-demo.sh
 
+.PHONY: registry-kind
+registry-kind: ## The production schema registry on the kind cluster from make kind-demo: the platform's registry calls, a node lost
+	scripts/registry-kind.sh
+
 .PHONY: vault-kind
 vault-kind: ## Vault on the kind cluster from make kind-demo: Terraform's values, vault-config applied, the release on Vault Agent
 	scripts/vault-kind.sh

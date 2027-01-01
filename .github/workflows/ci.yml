@@ -203,6 +203,10 @@ jobs:
         env:
           IMAGE_TAG: ci
         run: scripts/vault-kind.sh
+      - name: Production schema registry on kind (three Redpanda nodes, the platform's registry calls, a node lost)
+        env:
+          IMAGE_TAG: ci
+        run: scripts/registry-kind.sh
       - name: Chaos Mesh report
         if: always()
         uses: actions/upload-artifact@v4
@@ -215,6 +219,8 @@ jobs:
         run: |
           kubectl get pods -o wide
           kubectl -n vault get pods -o wide || true
+          kubectl -n data get pods -o wide || true
+          kubectl -n data logs -l app.kubernetes.io/name=schema-registry --tail=30 --prefix || true
           kubectl -n vault logs -l app.kubernetes.io/name=vault --tail=30 --prefix || true
           kubectl describe pods | tail -200
           kubectl logs -l app.kubernetes.io/part-of=majid --all-containers --tail=50 --prefix || true

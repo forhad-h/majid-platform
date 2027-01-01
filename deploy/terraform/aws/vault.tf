@@ -136,5 +136,6 @@ resource "helm_release" "vault" {
     replicas   = 3
   })]
 
-  depends_on = [aws_eks_pod_identity_association.vault, aws_eks_addon.pod_identity, kubernetes_secret.vault_tls]
+  # Its Raft storage is on gp3 volumes from the EBS CSI driver.
+  depends_on = [aws_eks_pod_identity_association.vault, aws_eks_addon.pod_identity, kubernetes_secret.vault_tls, kubernetes_storage_class.gp3]
 }
