@@ -198,5 +198,6 @@ mirror.
 | A region is down | Nothing at once: devices with `EDGE_GATEWAY_URLS` move within seconds and buffer otherwise. When it is back, its MirrorMaker 2 and writer catch up; check the copies are moving. |
 | A region is behind (fixes missing there only) | Look at its MirrorMaker 2: the liveness probe restarts it when no copy has moved for about 30 s; restart it by hand if the probe is off. |
 | Messages on the DLQ | `npm run dlq -- list`, fix the cause, `npm run dlq -- replay --error TEXT --yes`. |
+| The gateway's certificate or the device CA changes | Put the new files in the `majid-gateway-tls` Secret (`kubectl create secret ... --dry-run=client -o yaml \| kubectl apply -f -`). The gateways serve them within about a minute, without a restart. For a new device CA, put both CAs in `ca.crt` until every device has moved. |
 | A device is lost or compromised | `npm run devices -- revoke <id>` in every region; `npm run devices -- audit` shows who changed what. |
 | The writer falls behind | Add writer replicas (up to the partition count, 12) and check TimescaleDB CPU first. |
