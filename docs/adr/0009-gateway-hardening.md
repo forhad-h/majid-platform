@@ -83,3 +83,29 @@ outside the cluster: a registered, pinned device's fix is accepted and reaches t
 query API, a certificate from the CA whose device isn't registered gets 403, a
 client without a certificate doesn't get past the handshake, and the health port
 answers `/readyz` in plain HTTP.
+
+## Update 2027-01-02: certificates rotated without a restart
+
+The gateway read its certificate, key and device CA once, at start, so rotating
+them meant restarting every gateway and dropping its connections. It now reads the
+three files again every 10 s (`GATEWAY_TLS_RELOAD_SECONDS`), with bayt-al-hikma's
+`/tls-reload` (0.28.1). A set counts as usable when the key matches the
+certificate, every CA parses, and Node builds a context from them. A usable
+changed set goes on the running server with `setSecureContext`: the next
+connections get it, and open ones finish on the old one. The server also gets new
+session ticket keys, so no client resumes a session made before the change. A set
+caught half written (a new certificate beside the old key) is logged and skipped
+until it is whole.
+
+To rotate in production, put the new files in the same Secret
+(`majid-gateway-tls`). The kubelet updates the mount within about a minute, with no
+rollout and no restart. To move devices to a new device CA, put both CAs in
+`ca.crt` until every device has a certificate from the new one, then drop the old
+CA.
+
+Checks:
+- The integration test swaps the files on a running gateway: the next connection
+  gets the new certificate, and device certificates are still checked.
+- `scripts/gateway-mtls-kind.sh` replaces the Secret on kind while a device posts
+  every half second on new connections. The device moves to the new certificate
+  with no failed request, and the gateway pod doesn't restart.

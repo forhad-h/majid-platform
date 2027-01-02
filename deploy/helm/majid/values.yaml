@@ -210,7 +210,11 @@ services:
     # with tls.crt and tls.key (the gateway's certificate) and ca.crt (the device
     # CA). Needs healthPort, since the probes can't present a device certificate.
     # Devices need TLS passthrough to it (a TCP load balancer: serviceType and
-    # serviceAnnotations), never a TLS-terminating ingress.
+    # serviceAnnotations), never a TLS-terminating ingress. To rotate, put the new
+    # files in the same Secret: the kubelet updates the mount within about a
+    # minute, the gateway reads the files every 10 s (GATEWAY_TLS_RELOAD_SECONDS)
+    # and serves the next connections with them, no restart. ca.crt may hold the
+    # old and the new device CA together while devices move to the new one.
     mtls:
       enabled: false
       certSecret: ""
