@@ -241,6 +241,46 @@ jobs:
           kubectl -n majid get pods -o wide || true
           kubectl -n data describe pods | tail -80 || true
 
+  dry-run:
+    # A production dry run (scripts/prod-dry-run-kind.sh): the platform with the
+    # prod overlay's own values beside what deploy/terraform/aws installs in the
+    # cluster (Kyverno enforcing the image policy, Vault, the schema registry and
+    # the MQTT broker in the data namespace), stand-ins for AWS's stores, devices
+    # over HTTPS and MQTT from outside the cluster.
+    name: Production dry run on kind (prod overlay, signed images enforced, Vault, data namespace)
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    permissions:
+      contents: read
+      # Keyless signing of the images the dry run deploys.
+      id-token: write
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
+    steps:
+      - uses: actions/checkout@v4
+      - uses: azure/setup-helm@v4
+        with:
+          version: v3.19.0
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.13.4
+          terraform_wrapper: false
+      - uses: sigstore/cosign-installer@v3
+      - uses: helm/kind-action@v1
+        with:
+          cluster_name: prod
+          config: deploy/kind/cluster-registry.yaml
+          version: v0.31.0
+      - name: Images signed, Kyverno, Vault, registry and broker, the platform with the prod overlay, devices from outside
+        env:
+          TAG: ${{ github.sha }}
+        run: scripts/prod-dry-run-kind.sh
+      - name: Cluster state
+        if: failure()
+        run: |
+          kubectl get pods -A -o wide || true
+          kubectl -n majid describe pods | grep -A12 '^Events:' | tail -120 || true
+          kubectl -n majid logs -l app.kubernetes.io/part-of=majid --all-containers --tail=30 --prefix || true
+
   deploy:
     # Plan 15: the deployment files validate, the images build, and `helm install`
     # brings the platform up on kind, where one fix goes through gateway to query API.
