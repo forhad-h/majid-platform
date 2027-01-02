@@ -189,8 +189,16 @@ kubectl -n "$NS" exec "$gw" -c ingest-gateway -- sh -c 'grep -q "^export DATABAS
 ok "secrets: no Kubernetes Secret; the pods' secrets and database users come from Vault"
 
 # The schema registry in the data namespace holds the schema the setup job registered.
-subjects=$(kubectl -n "$NS" exec "$gw" -c ingest-gateway -- node -e "
-  fetch('http://schema-registry.$DATA.svc:8081/subjects').then((r) => r.text()).then(console.log).catch((e) => console.log('error', e.message));")
+# (Plain http with the registry's media type, as the services' client asks it.)
+subjects=""
+for _ in 1 2 3 4 5; do
+  subjects=$(kubectl -n "$NS" exec "$gw" -c ingest-gateway -- node -e "
+    require('http').get('http://schema-registry.$DATA.svc:8081/subjects', { headers: { accept: 'application/vnd.schemaregistry.v1+json' }, timeout: 5000 },
+      (r) => { let b = ''; r.on('data', (c) => (b += c)); r.on('end', () => console.log(r.statusCode, b)); })
+      .on('error', (e) => console.log('error', e.code || '', e.message));" 2>&1 || true)
+  grep -q telemetry.raw-value <<<"$subjects" && break
+  sleep 3
+done
 grep -q telemetry.raw-value <<<"$subjects" || fail "the registry in $DATA has no telemetry.raw-value ($subjects)"
 np_probe() { # namespace name host port -> exit code of a TCP connect from a new pod
   kubectl -n "$1" run "$2" --image=busybox:1.36 --restart=Never --rm -i --quiet --command -- \
