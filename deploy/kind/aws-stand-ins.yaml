@@ -1,0 +1,123 @@
+# Stand-ins for what deploy/terraform/aws runs outside the cluster, for the
+# production dry run on kind (scripts/prod-dry-run-kind.sh): MSK, ElastiCache, and
+# TimescaleDB and ClickHouse on EC2. One of each, in the aws namespace, without the
+# TLS they have in AWS.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: aws
+---
+# MSK: topics are made by the chart's setup job, as MSK's auto-create is off.
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: kafka
+  namespace: aws
+spec:
+  serviceName: kafka
+  replicas: 1
+  selector: { matchLabels: { app: kafka } }
+  template:
+    metadata: { labels: { app: kafka } }
+    spec:
+      containers:
+        - name: redpanda
+          image: redpandadata/redpanda:v24.2.7
+          args: [redpanda, start, --mode=dev-container, --smp=1, --memory=1G, --overprovisioned,
+                 "--kafka-addr=internal://0.0.0.0:9092", "--advertise-kafka-addr=internal://kafka.aws.svc:9092",
+                 --set, redpanda.auto_create_topics_enabled=false, --set, redpanda.write_caching_default=false]
+          ports: [{ containerPort: 9092 }]
+          readinessProbe: { tcpSocket: { port: 9092 }, periodSeconds: 5 }
+          resources: { requests: { cpu: 50m, memory: 1Gi }, limits: { memory: 1536Mi } }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: kafka, namespace: aws }
+spec:
+  selector: { app: kafka }
+  ports: [{ port: 9092 }]
+---
+# ElastiCache.
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: redis, namespace: aws }
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: redis } }
+  template:
+    metadata: { labels: { app: redis } }
+    spec:
+      containers:
+        - name: redis
+          image: redis:7.4-alpine
+          args: [redis-server, --save, "", --appendonly, "no"]
+          ports: [{ containerPort: 6379 }]
+          readinessProbe: { exec: { command: [redis-cli, ping] }, periodSeconds: 5 }
+          resources: { requests: { cpu: 20m, memory: 64Mi } }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: redis, namespace: aws }
+spec:
+  selector: { app: redis }
+  ports: [{ port: 6379 }]
+---
+# TimescaleDB on EC2 (with PostGIS and h3). Vault signs in as `vault` to issue
+# each pod its own user; the script makes that role as cloud-init does in AWS.
+apiVersion: apps/v1
+kind: StatefulSet
+metadata: { name: timescale, namespace: aws }
+spec:
+  serviceName: timescale
+  replicas: 1
+  selector: { matchLabels: { app: timescale } }
+  template:
+    metadata: { labels: { app: timescale } }
+    spec:
+      containers:
+        - name: timescaledb
+          image: timescale/timescaledb-ha:pg16
+          env:
+            - { name: POSTGRES_USER, value: majid }
+            - { name: POSTGRES_PASSWORD, value: majid }
+            - { name: POSTGRES_DB, value: majid }
+          ports: [{ containerPort: 5432 }]
+          readinessProbe: { exec: { command: [pg_isready, -U, majid, -d, majid] }, periodSeconds: 5 }
+          resources: { requests: { cpu: 50m, memory: 256Mi } }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: timescale, namespace: aws }
+spec:
+  selector: { app: timescale }
+  ports: [{ port: 5432 }]
+---
+# ClickHouse on EC2 (one server here, not Terraform's replica pair).
+apiVersion: apps/v1
+kind: StatefulSet
+metadata: { name: clickhouse, namespace: aws }
+spec:
+  serviceName: clickhouse
+  replicas: 1
+  selector: { matchLabels: { app: clickhouse } }
+  template:
+    metadata: { labels: { app: clickhouse } }
+    spec:
+      containers:
+        - name: clickhouse
+          image: clickhouse/clickhouse-server:24.8
+          env:
+            - { name: CLICKHOUSE_DB, value: majid }
+            - { name: CLICKHOUSE_USER, value: majid }
+            - { name: CLICKHOUSE_PASSWORD, value: majid }
+            - { name: CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT, value: "1" }
+          ports: [{ containerPort: 8123 }]
+          readinessProbe: { httpGet: { path: /ping, port: 8123 }, periodSeconds: 5 }
+          resources: { requests: { cpu: 50m, memory: 512Mi } }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: clickhouse, namespace: aws }
+spec:
+  selector: { app: clickhouse }
+  ports: [{ port: 8123 }]

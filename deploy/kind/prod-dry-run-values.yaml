@@ -1,0 +1,63 @@
+# The production dry run on kind (scripts/prod-dry-run-kind.sh) installs the chart
+# with the prod overlay's own values (deploy/kustomize/overlays/prod/values.yaml)
+# and this file on top. This file holds only what differs on one kind node, each
+# with the reason. The images (repository and tag) come from the script: the ones
+# it pushed to the kind registry and signed.
+
+external:
+  # The AWS stores' stand-ins (deploy/kind/aws-stand-ins.yaml), in place of the
+  # Terraform outputs.
+  kafkaBrokers: kafka.aws.svc:9092
+  redisUrl: redis://redis.aws.svc:6379
+  clickhouseUrl: http://clickhouse.aws.svc:8123
+
+config:
+  # The stand-ins have no TLS (MSK takes TLS on 9094, ClickHouse on EC2 on 8443).
+  KAFKA_SSL: "false"
+  # One ClickHouse, not Terraform's replica pair with Keeper.
+  CLICKHOUSE_REPLICATED: "0"
+  # No sign-in provider on kind: reads need no token with QUERY_API_AUTH writes,
+  # and the issuer is only fetched when a token comes.
+  OIDC_ISSUER: https://sso.example.test/realms/majid
+
+web:
+  oidc:
+    issuer: https://sso.example.test/realms/majid
+
+secrets:
+  vault:
+    database:
+      # The stand-in TimescaleDB, without TLS.
+      address: timescale.aws.svc:5432/majid?sslmode=disable
+    # The prod overlay's annotations stay (maps merge); the agents ask for less
+    # CPU than their default, as one node runs every replica with an agent each.
+    annotations:
+      vault.hashicorp.com/agent-requests-cpu: 5m
+      vault.hashicorp.com/agent-requests-mem: 32Mi
+      vault.hashicorp.com/agent-limits-cpu: 200m
+
+services:
+  ingest-gateway:
+    # A NodePort stands in for the internet-facing NLB.
+    serviceType: NodePort
+
+# The prod replica counts on one node: small requests, same limits.
+resources:
+  requests:
+    cpu: 10m
+    memory: 96Mi
+
+networkPolicy:
+  # The prod overlay's egress rules (a list, so it is given whole here), with the
+  # stores in the aws namespace in place of the VPC's address range.
+  egress:
+    to:
+      - to: [{ namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: aws } } }]
+        ports: [{ port: 9092 }, { port: 6379 }, { port: 5432 }, { port: 8123 }]
+      - to: [{ namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: data } } }]
+      - to: [{ namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: observability } } }]
+        ports: [{ port: 4318 }]
+      - to: [{ namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: vault } } }]
+        ports: [{ port: 8200 }]
+      - to: [{ ipBlock: { cidr: 0.0.0.0/0, except: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16] } }]
+        ports: [{ port: 443 }]

@@ -386,3 +386,36 @@ CI runs it on a kind cluster of its own (`scripts/image-policy-kind.sh`): a smal
 image pushed to a registry on the kind network, signed and attested by the
 workflow run, runs pinned to its digest; an unsigned copy is refused by the
 policy; an image outside its names still runs.
+
+## Update 2027-01-02: a production dry run on kind
+
+The pieces production runs were each checked alone. CI now also brings them up
+together on one kind cluster (`scripts/prod-dry-run-kind.sh`, its own CI job), the
+way a first deploy would:
+
+- The platform gets the prod overlay's own values. The few that differ on kind are
+  in `deploy/kind/prod-dry-run-values.yaml`, each with its reason: the stores'
+  addresses, no TLS to them, one ClickHouse, small requests, a NodePort for the
+  NLB, and egress to the stand-ins' namespace.
+- What Terraform installs in the cluster runs with Terraform's settings: Kyverno
+  with the image policy enforcing, Vault (three servers, `vault-config` applied),
+  and the schema registry and MQTT broker in the data namespace.
+- Only what AWS runs outside the cluster is stood in for (MSK, ElastiCache, and
+  TimescaleDB and ClickHouse on EC2, in `deploy/kind/aws-stand-ins.yaml`).
+
+The images are scanned, signed and attested by the workflow, as `images.yml`
+publishes them. The check passes when:
+- every container runs a signed image pinned to its digest, and an unsigned copy
+  is refused in the platform's namespace;
+- the platform has no Kubernetes Secret, and its pods get their database users
+  from Vault;
+- the setup job registered the telemetry schema in the data namespace's registry;
+- a registered device over HTTPS (mTLS at the gateway) and one over MQTT (through
+  the broker's device listener), both from outside the cluster, get their fixes
+  to the query API;
+- the gateway's health port answers from outside.
+
+The Vault steps shared with `scripts/vault-kind.sh` moved to `scripts/lib/vault-kind.sh`.
+Not in the dry run: TLS to the stores, the OIDC provider, the OpenTelemetry
+Collector, Argo CD (the chart is installed with helm and the same values) and
+anything on AWS itself.
