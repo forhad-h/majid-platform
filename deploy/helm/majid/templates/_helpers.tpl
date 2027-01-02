@@ -123,6 +123,10 @@ vault.hashicorp.com/agent-inject-template-env: |
   export MQTT_SERVICE_USERS="{{`{{ .Data.data.MQTT_SERVICE_USERS }}`}}"
   export MQTT_PASSWORD="{{`{{ .Data.data.MQTT_BRIDGE_PASSWORD }}`}}"
   {{`{{- end }}`}}
+  {{`{{- if .Data.data.MQTT_ADMIN_SECRET }}`}}
+  export MQTT_ADMIN_KEY="{{`{{ .Data.data.MQTT_ADMIN_KEY }}`}}"
+  export MQTT_ADMIN_SECRET="{{`{{ .Data.data.MQTT_ADMIN_SECRET }}`}}"
+  {{`{{- end }}`}}
   {{`{{- end }}`}}
 {{- range $k, $v := .Values.secrets.vault.annotations }}
 {{ $k }}: {{ $v | quote }}

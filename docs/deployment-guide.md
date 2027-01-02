@@ -17,17 +17,16 @@ the test of this guide.
 | TimescaleDB (managed, such as Timescale Cloud, or self-run) with PostGIS and h3 | positions and history | `DATABASE_URL` |
 | ClickHouse (managed or self-run) | 400-day analytics | `CLICKHOUSE_URL` |
 | A schema registry: Redpanda's, which `deploy/terraform/aws` installs in the data namespace (`deploy/helm/schema-registry`, three nodes) | v2 Protobuf telemetry, ids shared across regions | `SCHEMA_REGISTRY_URL` |
-| An MQTT broker (EMQX) if vehicles use MQTT, with an mTLS listener on the device CA and HTTP authentication and authorization pointed at `http://<release>-mqtt-bridge:8096/mqtt/authn` and `/mqtt/authz` | the fleet bridge | `MQTT_URL`, `networkPolicy.mqttAuthFrom` |
-| HashiCorp Vault with the Kubernetes auth method | `DATABASE_URL`, `CLICKHOUSE_PASSWORD`, and for the MQTT bridge `MQTT_SERVICE_USERS` and `MQTT_BRIDGE_PASSWORD` | the chart's `secrets.vault` |
+| An MQTT broker if vehicles use MQTT: EMQX, which `deploy/terraform/aws` installs in the data namespace (`deploy/helm/emqx`, three nodes), its device listener behind an internet-facing NLB once you give it the certificates (`mqtt_device_tls`) | the fleet bridge | `MQTT_URL`, the bridge's `MQTT_ADMIN_URL`, `networkPolicy.mqttAuthFrom` |
+| HashiCorp Vault with the Kubernetes auth method | `DATABASE_URL`, `CLICKHOUSE_PASSWORD`, and for the MQTT bridge `MQTT_SERVICE_USERS`, `MQTT_BRIDGE_PASSWORD`, `MQTT_ADMIN_KEY` and `MQTT_ADMIN_SECRET` | the chart's `secrets.vault` |
 | Argo CD | GitOps sync of the overlays | `deploy/argocd` |
 | An OpenTelemetry Collector and OpenObserve (or any OTLP backend) | traces, metrics, logs; the alert rules in `infra/observability/alerts` notify `OBS_ALERT_WEBHOOK_URL` (your paging or chat webhook) once imported with `alerts.mjs` | `otel.endpoint` |
 | An OIDC provider (Keycloak, Auth0, Entra ID, Cognito) with a `majid-api` audience, `dispatcher` / `admin` roles and a public `majid-web` client (code flow with PKCE, redirect `https://<map host>/auth/callback`); `infra/keycloak/majid-realm.json` is the dev pattern | sign-in on the map and the query API, so the audit log records who changed what | `OIDC_ISSUER`, `QUERY_API_AUTH` in the overlay's `config`; `web.oidc.issuer` for the map (read at start) |
 | A device CA you control | mTLS device identity | the gateway's `GATEWAY_TLS_*` |
 
-`deploy/terraform/aws` brings up TimescaleDB, ClickHouse, Vault and the schema
-registry with the network, EKS (with the EBS CSI driver and a gp3 default storage
-class for the pods that keep data), MSK and ElastiCache. EMQX is not in it yet;
-bring it up with your usual tooling before the chart.
+`deploy/terraform/aws` brings up TimescaleDB, ClickHouse, Vault, the schema
+registry and the MQTT broker with the network, EKS (with the EBS CSI driver and a
+gp3 default storage class for the pods that keep data), MSK and ElastiCache.
 
 ## 1. Infrastructure (Terraform)
 
@@ -40,6 +39,21 @@ terraform apply -var-file=prod.tfvars
 terraform output                             # cluster_name, msk_bootstrap_brokers, redis_url
 aws eks update-kubeconfig --name "$(terraform output -raw cluster_name)"
 ```
+
+Vehicles on MQTT connect to the broker's device listener (8883) with a certificate
+from the device CA. Give Terraform the device CA and the broker's certificate and
+key for the public MQTT name (for example `mqtt.example.com`) before the apply;
+without them the broker stays inside the cluster. The key is kept in the Terraform
+state, so keep the state bucket encrypted and its access narrow:
+
+```bash
+export TF_VAR_mqtt_device_tls="$(jq -n --rawfile ca device-ca.crt --rawfile cert mqtt.crt --rawfile key mqtt.key \
+  '{ca_cert: $ca, cert: $cert, key: $key}')"
+```
+
+`terraform output mqtt_devices_hostname` is the device listener's load balancer,
+for the public MQTT name (`mqtt_public_dns` in `deploy/terraform/regions`, or your
+own DNS record).
 
 MSK is created with `auto.create.topics.enable = false`; the chart's setup job
 creates the topics. Sizing: the load test stored about 60,000 events a second on 4
@@ -63,6 +77,10 @@ Write the two values the services need, and a role for the `majid` namespace:
 
 ```bash
 vault kv put secret/majid/prod DATABASE_URL='postgres://...' CLICKHOUSE_PASSWORD='...'
+# With MQTT: the bridge's service logins and the broker's REST API key (Terraform's output),
+# which the bridge uses to disconnect revoked devices.
+vault kv patch secret/majid/prod MQTT_SERVICE_USERS='...' MQTT_BRIDGE_PASSWORD='...' \
+  MQTT_ADMIN_KEY=majid-bridge MQTT_ADMIN_SECRET="$(terraform -chdir=deploy/terraform/aws output -raw emqx_admin_secret)"
 vault write auth/kubernetes/role/majid bound_service_account_names=default \
   bound_service_account_namespaces=majid policies=majid-read ttl=1h
 ```
@@ -182,7 +200,3 @@ mirror.
 | Messages on the DLQ | `npm run dlq -- list`, fix the cause, `npm run dlq -- replay --error TEXT --yes`. |
 | A device is lost or compromised | `npm run devices -- revoke <id>` in every region; `npm run devices -- audit` shows who changed what. |
 | The writer falls behind | Add writer replicas (up to the partition count, 12) and check TimescaleDB CPU first. |
-
-## Not covered yet
-
-- EMQX in Terraform (TimescaleDB, ClickHouse, Vault and the schema registry are in it).

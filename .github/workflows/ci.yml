@@ -212,6 +212,35 @@ jobs:
           TAG: ${{ github.sha }}
         run: scripts/image-policy-kind.sh
 
+  mqtt:
+    # The MQTT broker as production runs it (deploy/helm/emqx, installed by
+    # deploy/terraform/aws): three EMQX nodes on a kind cluster of their own, the
+    # platform in its own namespace on them, vehicles from outside the cluster
+    # through the device listener, one node lost, a device revoked while connected.
+    name: MQTT broker cluster (EMQX on kind)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: azure/setup-helm@v4
+        with:
+          version: v3.19.0
+      - uses: helm/kind-action@v1
+        with:
+          cluster_name: mqtt
+          config: deploy/kind/cluster.yaml
+          version: v0.31.0
+      - name: Three EMQX nodes, the platform on them, devices through the load balancer, a node lost
+        env:
+          IMAGE_TAG: ci
+        run: scripts/emqx-kind.sh
+      - name: Cluster state
+        if: failure()
+        run: |
+          kubectl -n data get pods,pvc -o wide || true
+          kubectl -n majid get pods -o wide || true
+          kubectl -n data describe pods | tail -80 || true
+
   deploy:
     # Plan 15: the deployment files validate, the images build, and `helm install`
     # brings the platform up on kind, where one fix goes through gateway to query API.

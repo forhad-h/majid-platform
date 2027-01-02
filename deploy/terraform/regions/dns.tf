@@ -34,3 +34,31 @@ resource "aws_route53_record" "gateway" {
     region = local.me.region
   }
 }
+
+# The MQTT broker's public name (mqtt_public_dns), the same way: a latency record
+# per region for its device listener's load balancer (deploy/terraform/aws's
+# mqtt_devices_hostname), and a TCP health check on 8883: a region drops out of the
+# answers while its broker's load balancer takes no connections.
+resource "aws_route53_health_check" "mqtt" {
+  count             = var.mqtt_public_dns == null ? 0 : 1
+  fqdn              = var.mqtt_public_dns.endpoints[var.this_region]
+  port              = 8883
+  type              = "TCP"
+  request_interval  = 10
+  failure_threshold = 3
+  tags              = { Name = "majid-${var.environment}-mqtt-${var.this_region}" }
+}
+
+resource "aws_route53_record" "mqtt" {
+  count           = var.mqtt_public_dns == null ? 0 : 1
+  zone_id         = var.mqtt_public_dns.zone_id
+  name            = var.mqtt_public_dns.name
+  type            = "CNAME"
+  ttl             = 30
+  records         = [var.mqtt_public_dns.endpoints[var.this_region]]
+  set_identifier  = var.this_region
+  health_check_id = aws_route53_health_check.mqtt[0].id
+  latency_routing_policy {
+    region = local.me.region
+  }
+}

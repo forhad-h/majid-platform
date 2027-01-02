@@ -1,0 +1,227 @@
+{{- $headless := include "emqx.headless" . }}
+{{- $domain := printf "%s.%s.svc.cluster.local" $headless .Release.Namespace }}
+{{- $dl := .Values.deviceListener }}
+{{- if $dl.enabled }}
+{{- $_ := required "deviceListener.certSecret: a Secret with ca.crt, tls.crt and tls.key" $dl.certSecret }}
+{{- end }}
+# The nodes find each other here: the Erlang distribution (4370) and EMQX's RPC
+# (5369), by the SRV records of this headless Service.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $headless }}
+  labels: {{- include "emqx.labels" . | nindent 4 }}
+spec:
+  clusterIP: None
+  publishNotReadyAddresses: true
+  selector: {{- include "emqx.selector" . | nindent 4 }}
+  ports:
+    - { name: ekka, port: 4370 }
+    - { name: genrpc, port: 5369 }
+---
+# For the platform: MQTT with a password (1883) and the REST API (18083).
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .Release.Name }}
+  labels: {{- include "emqx.labels" . | nindent 4 }}
+spec:
+  selector: {{- include "emqx.selector" . | nindent 4 }}
+  ports:
+    - { name: mqtt, port: 1883 }
+    - { name: api, port: 18083 }
+{{- if $dl.enabled }}
+---
+# For vehicles: the device listener, mTLS with a certificate from the device CA.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .Release.Name }}-devices
+  labels: {{- include "emqx.labels" . | nindent 4 }}
+  {{- with $dl.service.annotations }}
+  annotations: {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  type: {{ $dl.service.type }}
+  {{- with $dl.service.externalTrafficPolicy }}
+  externalTrafficPolicy: {{ . }}
+  {{- end }}
+  selector: {{- include "emqx.selector" . | nindent 4 }}
+  ports:
+    - { name: mqtts, port: 8883, targetPort: 8883 }
+{{- end }}
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ .Release.Name }}
+  labels: {{- include "emqx.labels" . | nindent 4 }}
+spec:
+  serviceName: {{ $headless }}
+  replicas: {{ .Values.replicas }}
+  # The nodes start together and join whichever of them are up.
+  podManagementPolicy: Parallel
+  selector:
+    matchLabels: {{- include "emqx.selector" . | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- include "emqx.labels" . | nindent 8 }}
+      annotations:
+        checksum/values: {{ .Values | toJson | sha256sum | trunc 16 }}
+    spec:
+      terminationGracePeriodSeconds: 60
+      securityContext:
+        fsGroup: 1000
+        runAsUser: 1000
+        runAsGroup: 1000
+        runAsNonRoot: true
+        seccompProfile: { type: RuntimeDefault }
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: {{ .Values.topologySpreadKey }}
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels: {{- include "emqx.selector" . | nindent 14 }}
+      containers:
+        - name: emqx
+          image: {{ .Values.image }}
+          env:
+            - name: POD_NAME
+              valueFrom: { fieldRef: { fieldPath: metadata.name } }
+            - name: EMQX_NODE__NAME
+              value: emqx@$(POD_NAME).{{ $domain }}
+            - name: EMQX_NODE__COOKIE
+              valueFrom: { secretKeyRef: { name: {{ .Values.secretName }}, key: EMQX_NODE_COOKIE } }
+            - name: EMQX_CLUSTER__DISCOVERY_STRATEGY
+              value: dns
+            - name: EMQX_CLUSTER__DNS__NAME
+              value: {{ $domain }}
+            - name: EMQX_CLUSTER__DNS__RECORD_TYPE
+              value: srv
+            - name: EMQX_DASHBOARD__DEFAULT_PASSWORD
+              valueFrom: { secretKeyRef: { name: {{ .Values.secretName }}, key: EMQX_DASHBOARD_PASSWORD } }
+            - name: EMQX_API_KEY__BOOTSTRAP_FILE
+              value: /opt/emqx/etc/majid/api-keys.txt
+            # Who may connect and publish: the MQTT bridge decides (ADR 0006).
+            - name: EMQX_AUTHENTICATION
+              value: {{ printf "[{mechanism = password_based, backend = http, method = post, url = \"%s/authn\", body = {username = \"${username}\", password = \"${password}\", cn = \"${cert_common_name}\", clientid = \"${clientid}\", cert_pem = \"${cert_pem}\"}}]" .Values.auth.url | quote }}
+            - name: EMQX_AUTHORIZATION__NO_MATCH
+              value: deny
+            - name: EMQX_AUTHORIZATION__CACHE__TTL
+              value: 10s
+            - name: EMQX_AUTHORIZATION__SOURCES
+              value: {{ printf "[{type = http, method = post, url = \"%s/authz\", body = {username = \"${username}\", topic = \"${topic}\", action = \"${action}\"}}]" .Values.auth.url | quote }}
+            - name: EMQX_MQTT__PEER_CERT_AS_USERNAME
+              value: cn
+            - name: EMQX_LISTENERS__WS__DEFAULT__ENABLE
+              value: "false"
+            - name: EMQX_LISTENERS__WSS__DEFAULT__ENABLE
+              value: "false"
+            {{- if $dl.enabled }}
+            - name: EMQX_LISTENERS__SSL__DEFAULT__SSL_OPTIONS__CACERTFILE
+              value: /certs/ca.crt
+            - name: EMQX_LISTENERS__SSL__DEFAULT__SSL_OPTIONS__CERTFILE
+              value: /certs/tls.crt
+            - name: EMQX_LISTENERS__SSL__DEFAULT__SSL_OPTIONS__KEYFILE
+              value: /certs/tls.key
+            - name: EMQX_LISTENERS__SSL__DEFAULT__SSL_OPTIONS__VERIFY
+              value: verify_peer
+            - name: EMQX_LISTENERS__SSL__DEFAULT__SSL_OPTIONS__FAIL_IF_NO_PEER_CERT
+              value: "true"
+            {{- else }}
+            - name: EMQX_LISTENERS__SSL__DEFAULT__ENABLE
+              value: "false"
+            {{- end }}
+          ports:
+            - { name: mqtt, containerPort: 1883 }
+            - { name: api, containerPort: 18083 }
+            - { name: ekka, containerPort: 4370 }
+            - { name: genrpc, containerPort: 5369 }
+            {{- if $dl.enabled }}
+            - { name: mqtts, containerPort: 8883 }
+            {{- end }}
+          # Ready and up while the node says it's running (200 from /status).
+          readinessProbe:
+            httpGet: { path: /status, port: 18083 }
+            periodSeconds: 5
+            failureThreshold: 3
+          livenessProbe:
+            httpGet: { path: /status, port: 18083 }
+            initialDelaySeconds: 60
+            periodSeconds: 10
+            failureThreshold: 6
+          resources: {{- toYaml .Values.resources | nindent 12 }}
+          securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: [ALL] } }
+          volumeMounts:
+            - { name: data, mountPath: /opt/emqx/data }
+            - { name: api-keys, mountPath: /opt/emqx/etc/majid, readOnly: true }
+            {{- if $dl.enabled }}
+            - { name: device-certs, mountPath: /certs, readOnly: true }
+            {{- end }}
+      volumes:
+        - name: api-keys
+          secret:
+            secretName: {{ .Values.secretName }}
+            items: [{ key: EMQX_API_KEYS, path: api-keys.txt }]
+        {{- if $dl.enabled }}
+        - name: device-certs
+          secret: { secretName: {{ $dl.certSecret }} }
+        {{- end }}
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: [ReadWriteOnce]
+        {{- with .Values.storage.storageClass }}
+        storageClassName: {{ . }}
+        {{- end }}
+        resources:
+          requests:
+            storage: {{ .Values.storage.size }}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ .Release.Name }}
+  labels: {{- include "emqx.labels" . | nindent 4 }}
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels: {{- include "emqx.selector" . | nindent 6 }}
+{{- if .Values.networkPolicy.enabled }}
+---
+# The nodes talk among themselves; the platform's namespaces reach MQTT and the
+# REST API; vehicles reach the device listener.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ .Release.Name }}
+  labels: {{- include "emqx.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels: {{- include "emqx.selector" . | nindent 6 }}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels: {{- include "emqx.selector" . | nindent 14 }}
+    - ports:
+        - { port: 1883, protocol: TCP }
+        - { port: 18083, protocol: TCP }
+      from:
+        {{- range .Values.networkPolicy.clientNamespaces }}
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ . }}
+        {{- end }}
+        {{- with .Values.networkPolicy.from }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    {{- if $dl.enabled }}
+    - ports:
+        - { port: 8883, protocol: TCP }
+      {{- with .Values.networkPolicy.devicesFrom }}
+      from: {{- toYaml . | nindent 8 }}
+      {{- end }}
+    {{- end }}
+{{- end }}

@@ -23,6 +23,11 @@ helm template majid deploy/helm/majid -f deploy/kustomize/overlays/prod/values.y
 # The production schema registry that deploy/terraform/aws installs in the data namespace.
 helm lint deploy/helm/schema-registry >/dev/null
 helm template schema-registry deploy/helm/schema-registry -n data | conform -
+# The production MQTT broker that deploy/terraform/aws installs in the data namespace,
+# inside the cluster only and with its device listener behind a load balancer.
+helm lint deploy/helm/emqx >/dev/null
+helm template emqx deploy/helm/emqx -n data | conform -
+helm template emqx deploy/helm/emqx -n data --set deviceListener.enabled=true --set deviceListener.certSecret=emqx-device-tls | conform -
 # The admission policy (Kyverno) that lets only the signed images run.
 helm lint deploy/helm/image-policy >/dev/null
 helm template image-policy deploy/helm/image-policy | conform -

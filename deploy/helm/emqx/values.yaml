@@ -1,0 +1,57 @@
+# One region's MQTT broker (ADR 0006, update of 2027-01-02): an EMQX cluster of its
+# own in the data namespace, installed by deploy/terraform/aws:
+#   helm install emqx deploy/helm/emqx -n data
+# The platform's services reach it at mqtt://emqx.<namespace>.svc:1883 (the prod
+# overlay's external.mqttUrl) and its REST API at http://emqx.<namespace>.svc:18083
+# (the MQTT bridge's MQTT_ADMIN_URL). Vehicles reach the device listener (8883,
+# a certificate from the device CA) through the `-devices` Service, an
+# internet-facing load balancer in production that passes TLS through to EMQX.
+image: emqx/emqx:5.8.6
+# Core nodes, clustered over DNS (the headless Service's SRV records). Three keep
+# the cluster up through one node lost or drained.
+replicas: 3
+resources:
+  requests: { cpu: 250m, memory: 512Mi }
+  limits: { memory: 1Gi }
+# The node's data directory (cluster membership, retained messages).
+storage:
+  size: 2Gi
+  # Empty: the cluster's default class (gp3, encrypted, from deploy/terraform/aws).
+  storageClass: ""
+
+# No anonymous clients: EMQX asks the MQTT bridge (the majid release's
+# mqtt-bridge, its sign-in port) who may connect and what they may publish.
+auth:
+  url: http://majid-mqtt-bridge.majid.svc:8096/mqtt
+
+# A Secret (made by deploy/terraform/aws) with:
+#   EMQX_API_KEYS           key:secret:administrator, the REST API key the bridge
+#                           uses to disconnect revoked devices
+#   EMQX_NODE_COOKIE        the nodes' shared cluster secret
+#   EMQX_DASHBOARD_PASSWORD the dashboard's admin password (not the default "public")
+secretName: emqx-secrets
+
+deviceListener:
+  enabled: false
+  # A Secret with ca.crt (the device CA), tls.crt and tls.key (the broker's own
+  # certificate, for the public MQTT name vehicles use, e.g. mqtt.example.com).
+  certSecret: ""
+  service:
+    # LoadBalancer in production (the annotations make it an internet-facing NLB
+    # that passes TLS through); NodePort on kind.
+    type: LoadBalancer
+    annotations: {}
+    externalTrafficPolicy: ""
+
+# Who may reach what: the nodes among themselves; 1883 and 18083 from the
+# platform's namespaces; 8883 from devicesFrom, or anywhere when empty (vehicles
+# connect from outside the cluster, each with a certificate from the device CA).
+networkPolicy:
+  enabled: true
+  clientNamespaces: [majid]
+  # Extra NetworkPolicyPeers allowed on 1883 and 18083, e.g. a CI job's pods.
+  from: []
+  devicesFrom: []
+
+# Spread the nodes over zones, and keep two of three up through node drains.
+topologySpreadKey: topology.kubernetes.io/zone

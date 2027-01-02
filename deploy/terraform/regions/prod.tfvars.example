@@ -20,3 +20,10 @@ regions = [
 #   health_port = 9080
 #   endpoints   = { eu = "REPLACE.elb.eu-central-1.amazonaws.com", us = "REPLACE.elb.us-east-1.amazonaws.com", ap = "REPLACE.elb.ap-southeast-1.amazonaws.com" }
 # }
+# The MQTT broker's one public name, once each region's device listener load
+# balancer exists (deploy/terraform/aws's mqtt_devices_hostname):
+# mqtt_public_dns = {
+#   zone_id   = "REPLACE_WITH_PUBLIC_ZONE_ID"
+#   name      = "mqtt.example.com"
+#   endpoints = { eu = "REPLACE.elb.eu-central-1.amazonaws.com", us = "REPLACE.elb.us-east-1.amazonaws.com", ap = "REPLACE.elb.ap-southeast-1.amazonaws.com" }
+# }

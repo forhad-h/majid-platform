@@ -19,11 +19,13 @@ external:
   schemaRegistryUrl: http://schema-registry.data.svc:8081
   redisUrl: REPLACE_WITH_ELASTICACHE_URL
   clickhouseUrl: REPLACE_WITH_TERRAFORM_CLICKHOUSE_URL
+  # The MQTT broker deploy/terraform/aws installs in the data namespace (deploy/helm/emqx).
   mqttUrl: mqtt://emqx.data.svc:1883
 
 secrets:
-  # The Vault path holds CLICKHOUSE_PASSWORD, MQTT_SERVICE_USERS and
-  # MQTT_BRIDGE_PASSWORD.
+  # The Vault path holds CLICKHOUSE_PASSWORD, MQTT_SERVICE_USERS,
+  # MQTT_BRIDGE_PASSWORD, and MQTT_ADMIN_KEY (majid-bridge) with MQTT_ADMIN_SECRET
+  # (deploy/terraform/aws's emqx_admin_secret output).
   vault:
     enabled: true
     role: majid
@@ -114,7 +116,14 @@ services:
   telemetry-writer: { replicas: 3 }
   position-cache: { replicas: 2 }
   outbox-relay: { replicas: 2 }
-  mqtt-bridge: { enabled: true, replicas: 2 }
+  mqtt-bridge:
+    enabled: true
+    replicas: 2
+    # Disconnects devices revoked while connected through the broker's REST API
+    # (deploy/helm/emqx, which deploy/terraform/aws installs in the data
+    # namespace); MQTT_ADMIN_KEY and MQTT_ADMIN_SECRET come from the Vault path.
+    env:
+      MQTT_ADMIN_URL: http://emqx.data.svc:18083
 
 resources:
   requests:

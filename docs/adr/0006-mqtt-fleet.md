@@ -130,3 +130,43 @@ it is sent, so the order stays as received; while the registry can't be read the
 check retries for 30 s, then the fix goes to the dead-letter topic, from where it can
 be replayed.
 
+
+## Update, 2027-01-02: the production broker
+
+Production gets its own broker: `deploy/helm/emqx`, a cluster of three EMQX 5.8.6
+core nodes in the data namespace, which `deploy/terraform/aws` installs
+(`emqx.tf`). The nodes find each other through the SRV records of a headless
+Service and keep their data on gp3 disks. The settings are the dev broker's: no
+anonymous clients, sign-in and publishing checked by the MQTT bridge over HTTP, the
+certificate's common name as the user name. The broker's REST API key, the nodes'
+shared cluster secret and the dashboard's admin password are random values that
+Terraform puts in the `emqx-secrets` Secret. The dashboard never keeps its default
+password.
+
+- **Who reaches what.** The platform reaches MQTT with a password on
+  `emqx.data.svc:1883` (the prod overlay's `external.mqttUrl`) and the REST API on
+  18083, where the bridge disconnects revoked devices (`MQTT_ADMIN_URL`; the key
+  and secret come from Vault). A network policy lets only the majid namespace in
+  on those two ports.
+- **Vehicles.** With `mqtt_device_tls` (the device CA, the broker's certificate and
+  key), the device listener (8883) sits behind an internet-facing NLB that passes
+  TLS through, as the gateway's does (ADR 0009). EMQX checks the device
+  certificate itself, and the load balancer checks each node with a TCP
+  connection. `deploy/terraform/regions` can give the brokers one public name with
+  latency records and TCP health checks (`mqtt_public_dns`).
+- **Losing a node.** A vehicle on the lost node reconnects through the load
+  balancer to another node, and the node rejoins the cluster when it comes back.
+  The disruption budget keeps two of three nodes up through drains.
+
+CI runs this on kind (`scripts/emqx-kind.sh`):
+- the three nodes form one cluster, and the platform runs in its own namespace on it;
+- a registered device connects from outside the cluster and its fix reaches the
+  query API;
+- an unregistered certificate, and a client without one, are refused;
+- the node holding the device's connection is deleted: the device reconnects, its
+  next fix gets through, and the node rejoins;
+- a device revoked while connected is disconnected and stays out;
+- a pod in another namespace can't reach MQTT.
+
+Not tried on AWS: the NLB's TCP health checks against EMQX's TLS listener, and
+the Route 53 TCP checks.
