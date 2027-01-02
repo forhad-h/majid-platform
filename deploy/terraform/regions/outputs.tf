@@ -41,3 +41,13 @@ output "gateway_dns" {
     health_check_on = "http://${aws_route53_health_check.gateway[0].fqdn}:${aws_route53_health_check.gateway[0].port}${aws_route53_health_check.gateway[0].resource_path}"
   }
 }
+
+output "mqtt_dns" {
+  description = "This region's answer for the MQTT broker's public name, with its health check (null without mqtt_public_dns)."
+  value = var.mqtt_public_dns == null ? null : {
+    name            = aws_route53_record.mqtt[0].name
+    answers_with    = aws_route53_record.mqtt[0].records
+    latency_region  = local.me.region
+    health_check_on = "tcp://${aws_route53_health_check.mqtt[0].fqdn}:${aws_route53_health_check.mqtt[0].port}"
+  }
+}

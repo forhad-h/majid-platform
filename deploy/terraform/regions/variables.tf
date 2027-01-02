@@ -58,3 +58,23 @@ variable "public_dns" {
     error_message = "public_dns.endpoints needs every region's gateway load balancer hostname."
   }
 }
+
+variable "mqtt_public_dns" {
+  description = <<-EOT
+    The MQTT broker's public name across regions (dns.tf), or null for none. zone_id
+    is the public hosted zone, name the broker's name in it (mqtt.example.com), and
+    endpoints each region's device listener load balancer hostname (deploy/terraform/aws's
+    mqtt_devices_hostname), by region name. The same value in every region's apply.
+  EOT
+  type = object({
+    zone_id   = string
+    name      = string
+    endpoints = map(string)
+  })
+  default = null
+
+  validation {
+    condition     = var.mqtt_public_dns == null || alltrue([for r in var.regions : contains(keys(try(var.mqtt_public_dns.endpoints, {})), r.name)])
+    error_message = "mqtt_public_dns.endpoints needs every region's MQTT device listener load balancer hostname."
+  }
+}

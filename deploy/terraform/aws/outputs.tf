@@ -77,3 +77,14 @@ output "private_route_table_id" {
 output "internal_zone_id" {
   value = aws_route53_zone.internal.zone_id
 }
+
+output "emqx_admin_secret" {
+  description = "The MQTT broker's REST API secret for the key majid-bridge: MQTT_ADMIN_SECRET in the Vault path (MQTT_ADMIN_KEY=majid-bridge)."
+  value       = random_password.emqx_admin.result
+  sensitive   = true
+}
+
+output "mqtt_devices_hostname" {
+  description = "The MQTT device listener's load balancer (8883), for the public MQTT name's record (deploy/terraform/regions mqtt_public_dns); null without mqtt_device_tls."
+  value       = try(data.kubernetes_service_v1.emqx_devices[0].status[0].load_balancer[0].ingress[0].hostname, null)
+}

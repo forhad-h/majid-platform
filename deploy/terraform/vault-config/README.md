@@ -10,7 +10,8 @@ terraform init -backend-config=env/prod.s3.tfbackend
 terraform apply -var-file=prod.tfvars
 # The secrets themselves, by hand, so they never enter Terraform's state (database
 # users come from Vault's database secrets engine, so no DATABASE_URL here):
-vault kv put secret/majid/prod CLICKHOUSE_PASSWORD=... MQTT_SERVICE_USERS=... MQTT_BRIDGE_PASSWORD=...
+vault kv put secret/majid/prod CLICKHOUSE_PASSWORD=... MQTT_SERVICE_USERS=... MQTT_BRIDGE_PASSWORD=... \
+  MQTT_ADMIN_KEY=majid-bridge MQTT_ADMIN_SECRET=<deploy/terraform/aws output emqx_admin_secret>
 ```
 
 `store-ca.crt` is `terraform output -raw store_ca_cert` from `deploy/terraform/aws`.

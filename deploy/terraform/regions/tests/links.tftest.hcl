@@ -175,6 +175,10 @@ run "no_public_name_by_default" {
     condition     = length(aws_route53_record.gateway) == 0 && length(aws_route53_health_check.gateway) == 0 && output.gateway_dns == null
     error_message = "without public_dns there is no record or health check"
   }
+  assert {
+    condition     = length(aws_route53_record.mqtt) == 0 && length(aws_route53_health_check.mqtt) == 0 && output.mqtt_dns == null
+    error_message = "without mqtt_public_dns there is no MQTT record or health check"
+  }
 }
 
 run "public_name_answered_by_healthy_nearest_region" {
@@ -220,4 +224,47 @@ run "public_name_needs_every_region" {
     }
   }
   expect_failures = [var.public_dns]
+}
+
+run "mqtt_name_answered_by_nearest_region_with_a_broker" {
+  command = plan
+  variables {
+    mqtt_public_dns = {
+      zone_id = "ZPUBLIC"
+      name    = "mqtt.example.com"
+      endpoints = {
+        eu = "mq-eu.elb.eu-central-1.amazonaws.com", us = "mq-us.elb.us-east-1.amazonaws.com", ap = "mq-ap.elb.ap-southeast-1.amazonaws.com",
+        sa = "mq-sa.elb.sa-east-1.amazonaws.com", me = "mq-me.elb.me-central-1.amazonaws.com"
+      }
+    }
+  }
+
+  assert {
+    condition     = aws_route53_record.mqtt[0].set_identifier == "ap" && aws_route53_record.mqtt[0].latency_routing_policy[0].region == "ap-southeast-1"
+    error_message = "ap's MQTT record should be its own latency record for ap-southeast-1"
+  }
+  assert {
+    condition     = aws_route53_record.mqtt[0].records == toset(["mq-ap.elb.ap-southeast-1.amazonaws.com"])
+    error_message = "ap's MQTT record should answer with ap's device listener"
+  }
+  assert {
+    condition     = output.mqtt_dns.health_check_on == "tcp://mq-ap.elb.ap-southeast-1.amazonaws.com:8883" && aws_route53_health_check.mqtt[0].type == "TCP"
+    error_message = "the MQTT health check should open a TCP connection to ap's device listener on 8883"
+  }
+  assert {
+    condition     = length(aws_route53_record.gateway) == 0
+    error_message = "the MQTT name alone makes no gateway record"
+  }
+}
+
+run "mqtt_name_needs_every_region" {
+  command = plan
+  variables {
+    mqtt_public_dns = {
+      zone_id   = "ZPUBLIC"
+      name      = "mqtt.example.com"
+      endpoints = { eu = "mq-eu.example" }
+    }
+  }
+  expect_failures = [var.mqtt_public_dns]
 }

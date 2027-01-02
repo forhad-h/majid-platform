@@ -157,3 +157,25 @@ variable "image_policy_action" {
     error_message = "image_policy_action is Enforce or Audit."
   }
 }
+
+variable "emqx_storage" {
+  description = "Disk for each of the MQTT broker's three nodes (cluster membership and retained messages)."
+  type        = string
+  default     = "2Gi"
+}
+
+variable "mqtt_device_tls" {
+  description = <<-EOT
+    The MQTT device listener's certificates, or null to keep the broker inside the
+    cluster (no device listener, no public load balancer). ca_cert is the device CA
+    (PEM), cert and key the broker's certificate and key for the public MQTT name
+    vehicles use (mqtt.example.com). The key ends up in the Terraform state.
+  EOT
+  type = object({
+    ca_cert = string
+    cert    = string
+    key     = string
+  })
+  default   = null
+  sensitive = true
+}
